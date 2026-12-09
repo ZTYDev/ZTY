@@ -1,10 +1,15 @@
 # Zest To You
 
+**官网：[ztymc.de5.net](https://ztymc.de5.net)** ｜ **下载：[最新版](https://github.com/ZTYDev/ZTY/releases/latest)** ｜ **QQ 群：1085213249**
+
+> 想先看看再决定？去 [ztymc.de5.net](https://ztymc.de5.net) 转一圈，功能、平台支持、更新情况都写在那儿。
+
 Zest To You（简称 ZTY）是一款基于 Tauri 2 + Vue 3 开发的 Windows 桌面 Minecraft 启动器，覆盖版本安装、账号登录、模组管理、游戏启动与启动器个性化等日常使用场景。
 
 - **应用标识**：`com.zty.launcher`
-- **目标平台**：Windows 10 及以上（64、32位） 、Linux、ios、安卓
-- **官方网站**：`https://ztymc.de5.net`
+- **目标平台**：Windows 10 及以上（64、32 位）；Linux、iOS、Android 仍在开发中
+- **官方网站**：<https://ztymc.de5.net>
+- **项目主页**：<https://github.com/ZTYDev/ZTY>
 ---
 
 ## 主要功能
