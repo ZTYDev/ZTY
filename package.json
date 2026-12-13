@@ -1,0 +1,30 @@
+{
+  "name": "zest-to-you",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "npm --prefix ui run dev",
+    "build": "npm --prefix ui run build",
+    "preview": "npm --prefix ui run preview",
+    "tauri": "call msvc-env.bat && cd core && npx tauri",
+    "tauri:dev": "call msvc-env.bat && cd core && npx tauri dev",
+    "tauri:build": "call msvc-env.bat && cd core && npx tauri build",
+    "start": "npm run dev"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.0",
+    "@tauri-apps/cli": "^2.11.2",
+    "@vitejs/plugin-vue": "^6.0.7",
+    "autoprefixer": "^10.5.0",
+    "esbuild": "^0.28.0",
+    "postcss": "^8.5.15",
+    "tailwindcss": "^4.3.0",
+    "typescript": "~6.0.2",
+    "vite": "^8.0.12",
+    "vue-tsc": "^3.3.3"
+  },
+  "dependencies": {
+    "motion-v": "^2.13.0"
+  }
+}

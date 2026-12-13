@@ -1,0 +1,62 @@
+# 依赖
+node_modules/
+ui/node_modules/
+
+# 构建产物
+ui/dist/
+dist/
+core/target/
+core/target_check_mod/
+core/gen/
+core/.fabric/
+core/logs/
+*.bak
+
+# 编译 / 检查日志
+*.log
+core/check*.txt
+core/compile_check.txt
+core/CACHEDIR.TAG
+core/cargo_check_*.txt
+core/err_out.txt
+core/errors*.txt
+core/stderr*.txt
+core/stdout*.txt
+cargo_errors.txt
+cargo_output.txt
+cargo_short.txt
+clippy_nocolor.txt
+clippy_short.txt
+.tmp_r*.md
+
+# 敏感文件
+github-recovery-codes.txt
+.env
+.env.local
+.env.*.local
+!.env.example
+*.pem
+*.pfx
+*.keystore
+
+# 本地资料库
+/文档与参考资料/
+
+# IDE / 系统
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# 根目录误建的杂项（在根目录误跑 npm / tauri 时产生）
+/cd
+/npm
+/tauri
+/zest-to-you@0.0.0
+/simple-test.html
+/index.html
+/vite.config.ts
