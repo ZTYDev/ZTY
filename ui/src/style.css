@@ -1,0 +1,532 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 美西螈使用的 Inter 字体 (随 PrimeVue 主题内置, 已复制到 public/fonts) */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/Inter-roman.var.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Inter';
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/Inter-italic.var.woff2') format('woff2');
+}
+
+:root {
+  /* 调色板: 一个主色 + 一套中性色阶 */
+  --primary: #3b82f6;
+  --primary-dark: #2563eb;
+  --secondary: #8b5cf6;
+  --success: #10b981;
+  --warning: #f59e0b;
+  --danger: #ef4444;
+
+  /* 中性表面: 对齐美西螈的 surface 层级 */
+  --bg-primary: #ffffff;
+  --bg-secondary: #ebebeb;
+  --bg-tertiary: #f5f5f5;
+  --text-primary: #1a202c;
+  --text-secondary: #484d54;
+  --text-muted: #6f7379;
+  --border: #dddddd;
+
+  /* 美西螈设计令牌别名
+     surface-2/3/4 跟随「个性化 → 内容透明度」，100% 时与原始色值完全一致 */
+  --surface-1: #ebebeb;
+  --surface-2-base: #f5f5f5;
+  --surface-3-base: #f8f8f8;
+  --surface-4-base: #ffffff;
+  --surface-2: color-mix(in srgb, var(--surface-2-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
+  --surface-3: color-mix(in srgb, var(--surface-3-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
+  --surface-4: color-mix(in srgb, var(--surface-4-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
+  --surface-card: var(--surface-2);
+  --surface-5: #dddddd;
+  --modal-bg: color-mix(in srgb, var(--bg-primary) calc(var(--modal-surface-opacity, 1) * 100%), transparent);
+  --color-bg: #ebebeb;
+  --color-text-primary: #1a202c;
+  --color-text-default: #2c2e31;
+  --color-text-tertiary: #484d54;
+  --color-divider: #dddddd;
+  --color-focus-ring: var(--primary);
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.25rem;
+  --shadow-button: 0 1px 3px 0 rgb(0 0 0 / 0.05), 0 1px 2px 0 rgb(0 0 0 / 0.15);
+
+  /* 间距阶梯: 基准 4px, 页面级只用 8 的倍数 + 20/24 */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 20px;
+  --space-7: 24px;
+  --space-8: 32px;
+  --space-9: 48px;
+
+  /* 字号阶梯: 13.5px 是正文基准, 不用 14px */
+  --fs-display: 32px;
+  --fs-h1: 24px;
+  --fs-h2: 16px;
+  --fs-h3: 15px;
+  --fs-body: 13.5px;
+  --fs-caption: 12.5px;
+  --fs-micro: 11.5px;
+  --fs-mono: 12.5px;
+
+  /* 危险填充按钮: 白字对比度 4.83:1, --danger 仅 3.76:1 */
+  --danger-strong: #dc2626;
+  /* 弹窗遮罩 */
+  --scrim: rgb(15 18 22 / 0.45);
+
+  /* 层级表: 禁止再写 9998 / 9999 */
+  --z-menu: 100;
+  --z-scrim: 900;
+  --z-dialog: 1000;
+  --z-toast: 1100;
+  --z-overlay: 1200;
+
+  /* 圆角按层级固定, 不受窗口圆角影响 */
+  --ctl-radius: 8px;
+  --card-radius: 16px;
+  --panel-radius: 20px;
+
+  /* 主色派生: 淡底与描边 */
+  --accent-soft: color-mix(in srgb, var(--primary) 10%, transparent);
+  --accent-line: color-mix(in srgb, var(--primary) 34%, transparent);
+
+  /* 语义文字色: 与正文色混合, 浅色/深色主题都有对比度 */
+  --success-ink: color-mix(in srgb, var(--success) 72%, var(--text-primary));
+  --warning-ink: color-mix(in srgb, var(--warning) 72%, var(--text-primary));
+  --danger-ink: color-mix(in srgb, var(--danger) 80%, var(--text-primary));
+
+  --font-mono: ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace;
+
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 1px 3px rgb(0 0 0 / 0.08);
+  --shadow-lg: 0 12px 32px -12px rgb(0 0 0 / 0.28);
+
+  /* 悬停明暗: 浅色压暗, 深色提亮, 对齐美西螈按钮反馈 */
+  --hover-brightness: 0.96;
+
+  /* 旧圆角变量: 由个性化设置覆盖, 仅窗口外壳继续使用 */
+  --radius: 12px;
+
+  /* DIY个性化变量 */
+  --window-opacity: 0.68;
+  --window-radius: 16px;
+  --blur-radius: 1px;
+  --content-surface-opacity: 1;
+  --modal-surface-opacity: 1;
+
+  /* 主题色变量 */
+  --pink-100: #fff0f3;
+  --pink-200: #ffd6e0;
+  --pink-300: #ffb3c6;
+  --pink-400: #ff6b8a;
+  --pink-500: #ff6b8a;
+  --pink-600: #e84574;
+  --pink-700: #e84574;
+  --rose-gradient: linear-gradient(135deg, #ff8fab, #ff6b8a, #e84574);
+  --sidebar-bg: rgba(255, 240, 243, 0.92);
+  --shadow-pink: 0 4px 20px #ff6b8a40;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* 窗口本身透明: 圆角以外的区域交给桌面, 避免四角露出方形底色 */
+html,
+body {
+  background: transparent;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Oxygen, Ubuntu, Roboto, Cantarell, 'Helvetica Neue', Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 深色模式 */
+.dark {
+  --bg-primary: #1a1e24;
+  --bg-secondary: #101215;
+  --bg-tertiary: #262b34;
+  --text-primary: #ffffff;
+  --text-secondary: #d0d4da;
+  --text-muted: #9aa0a8;
+  --border: #424854;
+
+  /* 美西螈深色 surface 层级 (同样跟随内容透明度) */
+  --surface-1: #101215;
+  --surface-2-base: #1a1e24;
+  --surface-3-base: #262b34;
+  --surface-4-base: #333a46;
+  --surface-2: color-mix(in srgb, var(--surface-2-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
+  --surface-3: color-mix(in srgb, var(--surface-3-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
+  --surface-4: color-mix(in srgb, var(--surface-4-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
+  --surface-card: var(--surface-2);
+  --surface-5: #424854;
+  --modal-bg: color-mix(in srgb, var(--bg-primary) calc(var(--modal-surface-opacity, 1) * 100%), transparent);
+  --color-bg: #101215;
+  --color-text-primary: #ffffff;
+  --color-text-default: #e5e7eb;
+  --color-text-tertiary: #b8bec8;
+  --color-divider: #424854;
+
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-lg: 0 16px 40px -16px rgb(0 0 0 / 0.7);
+
+  --hover-brightness: 1.22;
+
+  /* DIY个性化变量 - 深色模式 */
+  --pink-100: #2a1a23;
+  --pink-200: #3d2733;
+  --pink-300: #5a3649;
+  --pink-400: #a14a6f;
+  --pink-500: #d15984;
+  --pink-600: #e84574;
+  --pink-700: #ff6b8a;
+  --sidebar-bg: rgba(42, 26, 35, 0.92);
+  --shadow-pink: 0 4px 20px #e8457440;
+}
+
+/* 滚动条样式 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 55%, transparent);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* PrimeVue 组件覆盖 */
+.p-component {
+  font-family: inherit;
+}
+
+.p-button {
+  border-radius: var(--ctl-radius);
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.p-inputtext {
+  border-radius: var(--ctl-radius);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.p-inputtext:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.p-dropdown {
+  border-radius: var(--ctl-radius);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+}
+
+.p-datatable {
+  border-radius: var(--card-radius);
+  overflow: hidden;
+}
+
+.p-datatable .p-datatable-thead > tr > th {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-weight: 500;
+  border: none;
+}
+
+.p-datatable .p-datatable-tbody > tr {
+  background: var(--bg-primary);
+  transition: background-color 0.15s ease;
+}
+
+.p-datatable .p-datatable-tbody > tr:hover {
+  background: var(--bg-tertiary);
+}
+
+.p-dialog {
+  border-radius: var(--panel-radius);
+  overflow: hidden;
+}
+
+.p-dialog .p-dialog-header {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border);
+}
+
+.p-dialog .p-dialog-content {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+/* 弹窗透明度: 跟随「个性化 → 弹窗透明度」 */
+.modal,
+.p-dialog,
+.p-dialog .p-dialog-header,
+.p-dialog .p-dialog-content {
+  background: var(--modal-bg) !important;
+}
+
+.p-toast {
+  opacity: 1;
+}
+
+.p-toast .p-toast-message {
+  border-radius: var(--card-radius);
+  box-shadow: var(--shadow-lg);
+}
+
+/* Minecraft 像素图标 (public/icons): 保持像素锐利 */
+.mc-icon {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.page-title-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.page-title-with-icon .mc-icon {
+  width: 24px;
+  height: 24px;
+}
+
+.page-title-with-icon > i {
+  font-size: 22px;
+  color: var(--text-secondary);
+}
+
+/* 动画: 只保留入场的短淡入, 不做循环动效 */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fade-in {
+  animation: fadeIn 0.2s ease-out;
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.slide-in {
+  animation: slideIn 0.2s ease-out;
+}
+
+/* ===== 美西螈动效语言: 粘稠拉伸, 不用回弹曲线 ===== */
+:root {
+  --ease-fluid: cubic-bezier(0.4, 0, 0.2, 1);
+  /* 由「外观 → 界面切换动画」写入, 标准 = 1 */
+  --motion-scale: 1;
+  --dur-fast: calc(120ms * var(--motion-scale));
+  --dur-control: calc(150ms * var(--motion-scale));
+  --dur-enter: calc(180ms * var(--motion-scale));
+  --dur-tree: calc(200ms * var(--motion-scale));
+  --dur-pill: calc(200ms * var(--motion-scale));
+}
+
+/* 滑动胶囊: 页签/设置侧栏共用, top/height 分开过渡并错峰 */
+.has-sliding-pill {
+  position: relative;
+}
+
+.has-sliding-pill > .sliding-pill {
+  position: absolute;
+  z-index: 0;
+  border-radius: var(--sliding-pill-radius, 999px);
+  background: var(--sliding-pill-bg, var(--primary-dark));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.has-sliding-pill.vertical > .sliding-pill {
+  border-radius: var(--sliding-pill-radius, var(--radius-sm));
+}
+
+.has-sliding-pill > .sliding-pill.ready {
+  transition:
+    top var(--dur-control) var(--ease-fluid) var(--top-delay, 0ms),
+    height var(--dur-control) var(--ease-fluid) var(--height-delay, 0ms),
+    left var(--dur-control) var(--ease-fluid),
+    width var(--dur-control) var(--ease-fluid),
+    border-radius var(--dur-control) var(--ease-fluid),
+    opacity var(--dur-pill) ease;
+}
+
+.has-sliding-pill > *:not(.sliding-pill) {
+  position: relative;
+  z-index: 1;
+}
+
+.has-sliding-pill > *.active {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  color: var(--sliding-pill-fg, #fff) !important;
+}
+
+/* ===== 各容器的胶囊配色: 默认主色底白字, 这里覆盖成各自主题的配色 ===== */
+
+/* ZTY 顶部主导航: 浅主色底 + 主色字, 保留原来的轻盈感 */
+.has-sliding-pill.nav-center {
+  --sliding-pill-bg: var(--accent-soft);
+  --sliding-pill-fg: color-mix(in srgb, var(--primary) 80%, var(--text-primary));
+  --sliding-pill-radius: var(--ctl-radius);
+}
+
+/* PCL 顶部胶囊: 蓝色标题栏上用白底蓝字 */
+.has-sliding-pill.pcl-title-nav {
+  --sliding-pill-bg: #fff;
+  --sliding-pill-fg: var(--pcl-blue-deep, #1a5fc4);
+  --sliding-pill-radius: 13.5px;
+}
+
+/* PCL 左侧分类: 浅蓝底 + 深蓝字 */
+.has-sliding-pill.pcl-subnav {
+  --sliding-pill-bg: rgba(72, 144, 245, 0.14);
+  --sliding-pill-fg: var(--pcl-blue-deep, #1a5fc4);
+  --sliding-pill-radius: 4px;
+}
+
+.has-sliding-pill.pcl-subnav .pcl-subnav-item.active::before {
+  display: none;
+}
+
+/* PCL 分段控件: 与原来的蓝色选中块保持一致 */
+.has-sliding-pill.pcl-segmented {
+  --sliding-pill-bg: #1370f3;
+  --sliding-pill-fg: #fff;
+  --sliding-pill-radius: 3px;
+}
+
+/* 浅底分段控件（账号头像模式等）: 白色滑块 + 正文色 */
+.has-sliding-pill.avatar-mode-tabs {
+  --sliding-pill-bg: var(--bg-primary);
+  --sliding-pill-fg: var(--text-primary);
+  --sliding-pill-radius: 6px;
+}
+
+/* 下划线式页签统一改成胶囊式标签栏 */
+.has-sliding-pill.edit-tabs,
+.has-sliding-pill.mode-tabs,
+.has-sliding-pill.pack-tabs,
+.has-sliding-pill.help-tabs {
+  border-bottom: 0 !important;
+  gap: 4px !important;
+  padding: 4px !important;
+  background: var(--surface-2);
+  border-radius: 999px;
+}
+
+.has-sliding-pill.edit-tabs > .edit-tab,
+.has-sliding-pill.mode-tabs > .mode-tab,
+.has-sliding-pill.pack-tabs > .pack-tab,
+.has-sliding-pill.help-tabs > .help-tab {
+  height: 32px;
+  padding: 0 12px;
+  border-bottom: 0 !important;
+  border-radius: 999px;
+}
+
+/* 尊重系统「减少动态效果」 */
+@media (prefers-reduced-motion: reduce) {
+  .has-sliding-pill > .sliding-pill.ready {
+    transition: none;
+  }
+}
+
+/* 弹窗: 轻微上浮 + 透明度, 与页面过渡同一节奏 */
+@keyframes ztyOverlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ztyModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.modal-overlay {
+  animation: ztyOverlayIn var(--dur-control) ease both;
+}
+
+.modal,
+.shot-preview,
+.launch-progress-modal,
+.prank-card,
+.shortcut-card {
+  animation: ztyModalIn var(--dur-enter) var(--ease-fluid) both;
+}
+
+/* ===== 全局焦点与可访问性 ===== */
+/* 所有可聚焦元素必须有可见焦点环, 禁止 outline: none 而不给替代 */
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* 系统开启「减少动态效果」时, 全站动效归零 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-scale: 0;
+  }
+}

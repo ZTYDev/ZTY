@@ -1,0 +1,380 @@
+/* 美西螈风格页面基础组件
+ * 用于统一各页面头部、卡片、标签页、按钮与输入框的观感。
+ */
+
+/* 交互过渡统一走全局动效时长: 「界面切换动画」设为关闭时 --motion-scale=0,
+ * 这里的反馈过渡也随之归零, 保证设置真正控制全部界面动效 */
+:root {
+  --ax-dur: var(--dur-fast, 120ms);
+}
+
+.ax-page {
+  max-width: 1180px;
+  margin: 0 auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.ax-page-wide {
+  max-width: none;
+}
+
+.ax-page-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ax-page-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ax-page-title {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.ax-page-sub {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+
+.ax-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 按钮 */
+.ax-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: var(--ctl-radius);
+  border: 1px solid transparent;
+  background: var(--surface-4);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter var(--ax-dur) ease, background-color var(--ax-dur) ease,
+    transform var(--ax-dur) ease, border-color var(--ax-dur) ease;
+  text-decoration: none;
+}
+
+.ax-btn:hover:not(:disabled) {
+  filter: brightness(var(--hover-brightness));
+}
+
+.ax-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ax-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ax-btn i {
+  font-size: 15px;
+}
+
+.ax-btn.primary {
+  /* 白字承载色用 --primary-dark: 5.19:1, 原 --primary 仅 3.68:1 */
+  background: var(--primary-dark);
+  color: #fff;
+}
+
+.ax-btn.danger {
+  background: var(--danger-strong);
+  color: #fff;
+}
+
+.ax-btn.ghost {
+  background: transparent;
+  border-color: var(--surface-5);
+}
+
+.ax-btn.ghost:hover:not(:disabled) {
+  background: var(--surface-4);
+}
+
+.ax-btn.tiny {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+
+.ax-btn.icon-only {
+  width: 36px;
+  padding: 0;
+}
+
+.ax-btn.round {
+  border-radius: 999px;
+}
+
+/* 卡片 */
+.ax-card {
+  background: var(--surface-2);
+  border: 1px solid var(--surface-5);
+  border-radius: var(--card-radius);
+  padding: 18px;
+}
+
+.ax-card.flat {
+  background: var(--surface-3);
+}
+
+.ax-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.ax-card-head h2,
+.ax-card-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+/* 标签页 */
+.ax-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--surface-5);
+  border-radius: 999px;
+  width: fit-content;
+  max-width: 100%;
+  /* 放宽空间不足时换行, 避免文字被 overflow 裁切 */
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  overflow: visible;
+  scrollbar-width: none;
+}
+
+.ax-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.ax-tab {
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 32px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: background-color var(--ax-dur) ease, color var(--ax-dur) ease;
+}
+
+.ax-tab:hover {
+  color: var(--text-primary);
+}
+
+.ax-tab.active {
+  background: var(--primary-dark);
+  color: #fff;
+}
+
+.ax-tab .count {
+  font-size: 11.5px;
+  opacity: 0.75;
+}
+
+/* 输入框 */
+.ax-input,
+.ax-select {
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--ctl-radius);
+  border: 1px solid var(--surface-5);
+  background: var(--surface-4);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color var(--ax-dur) ease, box-shadow var(--ax-dur) ease;
+}
+
+.ax-input:focus,
+.ax-select:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.ax-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ax-search i {
+  position: absolute;
+  left: 12px;
+  font-size: 15px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.ax-search .ax-input {
+  padding-left: 34px;
+  width: 100%;
+}
+
+/* 空状态 */
+.ax-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 20px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.ax-empty i {
+  font-size: 30px;
+  opacity: 0.6;
+}
+
+.ax-empty.small {
+  padding: 26px 16px;
+}
+
+/* 徽章 */
+.ax-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface-4);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ax-chip img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+.ax-chip.accent {
+  background: var(--accent-soft);
+  color: var(--primary);
+}
+
+/* 区块标题 */
+.ax-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+}
+
+.ax-section-title h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ax-link {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ax-link:hover {
+  text-decoration: underline;
+}
+
+/* 图片方格 */
+.ax-grid {
+  display: grid;
+  gap: 14px;
+}
+
+.ax-grid.cols-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ax-grid.cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ax-grid.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ax-grid.auto {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+
+@media (max-width: 1100px) {
+  .ax-grid.cols-4 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .ax-grid.cols-3,
+  .ax-grid.cols-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .ax-grid.cols-2,
+  .ax-grid.cols-3,
+  .ax-grid.cols-4,
+  .ax-grid.auto {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

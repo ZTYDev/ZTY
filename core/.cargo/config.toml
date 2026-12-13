@@ -1,0 +1,22 @@
+# 低内存（4GB）机器编译优化配置
+# 主要目的：避免编译 windows crate 时 OOM / STATUS_STACK_BUFFER_OVERRUN
+#
+# 1) jobs = 1：单线程编译，避免多个 crate 同时占用内存导致峰值过高
+# 2) incremental：开发期开启增量编译，仅重编改动部分
+#
+# 注：曾经使用 `--cfg windows_raw_dylib` 来减少 import library 生成，
+# 但旧版 windows-sys（如 0.48）在该 cfg 下会触发 `#![feature(raw_dylib)]`，
+# 在 stable Rust 上编译失败。新版 windows-sys（0.52+）在 Rust 1.71+ 上
+# 默认使用 raw_dylib，无需此 cfg。
+
+[build]
+jobs = 1
+
+[env]
+CARGO_INCREMENTAL = "true"
+# 给 rustc 主线程更大的栈，缓解 windows crate 编译时的栈溢出风险
+RUST_MIN_STACK = "16777216"
+
+# 使用 sccache 优先（如已安装）以缓存编译产物，进一步降低重复编译开销
+# [build]
+# rustc-wrapper = "sccache"

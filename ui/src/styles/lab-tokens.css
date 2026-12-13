@@ -1,0 +1,40 @@
+/* Axolotl / Modrinth 设计令牌到当前启动器主题变量的映射 */
+:root {
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-surface-4: var(--surface-4);
+  --color-surface-5: var(--surface-5);
+
+  --color-text-primary: var(--text-primary);
+  --color-text-default: var(--text-secondary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-tertiary: var(--text-muted);
+  --color-text-inactive: var(--text-muted);
+  --color-text-inverted: #ffffff;
+
+  --color-brand: var(--primary);
+  --color-brand-highlight: var(--accent-soft);
+  --color-brand-shadow: var(--accent-line);
+  --color-accent-contrast: #ffffff;
+
+  --color-red: var(--danger, #dc2626);
+  --color-red-highlight: color-mix(in srgb, var(--danger, #dc2626) 16%, transparent);
+  --color-green: var(--success, #16a34a);
+  --color-green-highlight: color-mix(in srgb, var(--success, #16a34a) 16%, transparent);
+  --color-orange: var(--warning, #ea580c);
+  --color-orange-highlight: color-mix(in srgb, var(--warning, #ea580c) 16%, transparent);
+  --color-blue: #2563eb;
+  --color-blue-highlight: rgb(37 99 235 / 16%);
+  --color-purple: #7c3aed;
+  --color-purple-highlight: rgb(124 58 237 / 16%);
+
+  --color-divider: var(--surface-5);
+  --radius-sm: calc(var(--ctl-radius) * 0.5);
+  --radius-md: var(--ctl-radius);
+  --radius-lg: var(--card-radius);
+}
+
+.lab-minecraft-scope {
+  color-scheme: light dark;
+}
