@@ -1759,8 +1759,7 @@ export type LinkPhase =
   | 'Failed'
   | 'Disconnected'
 
-/** 信令模式 */
-export type SignalMode = 'public' | 'udp' | 'manual'
+export type NetplayMode = 'mclink' | 'webrtc' | 'easytier'
 
 /** 联机状态 */
 export interface NetplayStatus {
@@ -1771,10 +1770,9 @@ export interface NetplayStatus {
   local_tunnel_port: number | null
   minecraft_port: number | null
   peer_name: string | null
-  sig_mode: string | null
-  link_mode: string | null
-  nat_type: string | null
-  connected_guests: number | null
+  mode: string | null
+  relay: boolean
+  peer_addr: string | null
   server_running: boolean
   server_port: number
   server_rooms: number
@@ -1793,8 +1791,7 @@ export interface CreateRoomResult {
   p2p_listen_port: number
   signal_port: number
   link_mode: string
-  upnp_external_addr: string | null
-  public_addr: string | null
+  signal_server: string | null
   message: string
 }
 
@@ -1810,19 +1807,14 @@ export interface JoinRoomResult {
 export interface ServerStatus {
   running: boolean
   port: number
+  tls_port: number
   rooms: number
-}
-
-/** NAT 检测结果 */
-export interface NatDetectResult {
-  nat_type: string
-  public_addr: string | null
-  stun_server: string
+  fingerprint: string | null
 }
 
 export async function netplayGetStatus(): Promise<NetplayStatus> {
   if (!isTauriAvailable()) {
-    return { active: false, role: null, phase: null, room_code: null, local_tunnel_port: null, minecraft_port: null, peer_name: null, sig_mode: null, link_mode: null, nat_type: null, connected_guests: null, server_running: false, server_port: 0, server_rooms: 0 }
+    return { active: false, role: null, phase: null, room_code: null, local_tunnel_port: null, minecraft_port: null, peer_name: null, mode: null, relay: false, peer_addr: null, server_running: false, server_port: 0, server_rooms: 0 }
   }
   return await invoke('netplay_get_status')
 }
@@ -1837,27 +1829,30 @@ export async function netplayGetLogs(): Promise<NetplayLogs> {
 export async function netplayCreateRoom(
   minecraftPort: number,
   peerName: string,
-  sigMode: string,
-  signalHost: string
+  mode: string,
+  signalServer: string,
+  peers: string,
+  tlsFingerprint: string
 ): Promise<CreateRoomResult> {
   if (!isTauriAvailable()) {
-    return { success: false, room_code: '', p2p_listen_port: 0, signal_port: 0, link_mode: 'public', upnp_external_addr: null, public_addr: null, message: '浏览器模式不支持联机' }
+    return { success: false, room_code: '', p2p_listen_port: 0, signal_port: 0, link_mode: 'mclink', signal_server: null, message: '浏览器模式不支持联机' }
   }
-  return await invoke('netplay_create_room', { minecraftPort, peerName, sigMode, signalHost })
+  return await invoke('netplay_create_room', { minecraftPort, peerName, mode, signalServer, peers, tlsFingerprint })
 }
 
 export async function netplayJoinRoom(
   roomCode: string,
-  sigMode: string,
-  signalHost: string,
   peerName: string,
   localPort: number,
-  manualPeer: string
+  mode: string,
+  signalServer: string,
+  peers: string,
+  tlsFingerprint: string
 ): Promise<JoinRoomResult> {
   if (!isTauriAvailable()) {
-    return { success: false, local_port: 0, link_mode: 'public', message: '浏览器模式不支持联机' }
+    return { success: false, local_port: 0, link_mode: 'mclink', message: '浏览器模式不支持联机' }
   }
-  return await invoke('netplay_join_room', { roomCode, sigMode, signalHost, peerName, localPort, manualPeer })
+  return await invoke('netplay_join_room', { roomCode, peerName, localPort, mode, signalServer, peers, tlsFingerprint })
 }
 
 export async function netplayDisconnect(): Promise<string> {
@@ -1869,7 +1864,7 @@ export async function netplayDisconnect(): Promise<string> {
 
 export async function netplayServerStart(port: number): Promise<ServerStatus> {
   if (!isTauriAvailable()) {
-    return { running: false, port: 0, rooms: 0 }
+    return { running: false, port: 0, tls_port: 0, rooms: 0, fingerprint: null }
   }
   return await invoke('netplay_server_start', { port })
 }
@@ -1883,7 +1878,7 @@ export async function netplayServerStop(): Promise<boolean> {
 
 export async function netplayGetServerStatus(): Promise<ServerStatus> {
   if (!isTauriAvailable()) {
-    return { running: false, port: 0, rooms: 0 }
+    return { running: false, port: 0, tls_port: 0, rooms: 0, fingerprint: null }
   }
   return await invoke('netplay_get_server_status')
 }
@@ -1893,13 +1888,6 @@ export async function netplayGetLocalIps(): Promise<string[]> {
     return ['127.0.0.1']
   }
   return await invoke('netplay_get_local_ips')
-}
-
-export async function netplayDetectNat(): Promise<NatDetectResult> {
-  if (!isTauriAvailable()) {
-    return { nat_type: 'Unknown', public_addr: null, stun_server: '' }
-  }
-  return await invoke('netplay_detect_nat')
 }
 
 // ==================== Mod Batch / Advanced API ====================

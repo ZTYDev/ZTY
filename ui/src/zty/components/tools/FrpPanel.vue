@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="tool-section frp-panel">
     <h2 class="section-title"><i class="pi pi-share-alt"></i> 网络映射</h2>
     <p class="section-desc">
@@ -41,7 +41,6 @@
       </aside>
 
       <div class="frp-main">
-        <!-- 编辑表单 -->
         <div v-if="editing" class="card">
           <h4 class="card-title">{{ editing.id ? '编辑映射' : '新建映射' }}</h4>
 
@@ -131,7 +130,6 @@
           </div>
         </div>
 
-        <!-- 详情 + 日志 -->
         <div v-else-if="selectedTunnel" class="card">
           <div class="detail-head">
             <div>
@@ -249,7 +247,6 @@ async function refreshStatus() {
     for (const tunnel of config.value.tunnels) runningMap[tunnel.id] = false
     for (const item of list) runningMap[item.id] = item.running
   } catch {
-    // 忽略状态查询失败
   }
 }
 
@@ -504,7 +501,6 @@ onUnmounted(() => {
   border-color: var(--accent-line);
   background: var(--accent-soft);
 }
-/* 运行状态: 小圆点, 无发光 */
 .status-dot {
   width: 6px;
   height: 6px;
@@ -586,7 +582,6 @@ onUnmounted(() => {
 }
 .detail-actions { display: flex; gap: 4px; flex-wrap: wrap; }
 
-/* 控制台: 深底 + 等宽 + 中性色正文 */
 .log-box {
   height: 320px;
   overflow-y: auto;

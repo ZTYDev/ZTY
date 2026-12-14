@@ -1,11 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import { createSafeListener } from './index'
 
-/** 映射隧道 */
 export interface FrpTunnel {
   id: string
   name: string
-  /** custom | openfrp */
   mode: string
   server_addr: string
   server_port: number
@@ -13,7 +11,6 @@ export interface FrpTunnel {
   local_ip: string
   local_port: number
   remote_port: number
-  /** tcp | udp */
   protocol: string
   use_tls: boolean
   compression: boolean
@@ -95,7 +92,6 @@ export function listenToFrpLog(cb: (payload: FrpLogPayload) => void): () => void
   return createSafeListener<FrpLogPayload>('frp_tunnel_log', cb, 'frp_tunnel_log: 浏览器模式不可用')
 }
 
-// ==================== FRP 联机 ====================
 
 export interface FrpNetplayInfo {
   active: boolean

@@ -334,7 +334,6 @@ pub fn run() {
             commands::netplay::netplay_server_stop,
             commands::netplay::netplay_get_server_status,
             commands::netplay::netplay_get_local_ips,
-            commands::netplay::netplay_detect_nat,
             commands::netplay_frp::netplay_frp_default_server,
             commands::netplay_frp::netplay_frp_start_host,
             commands::netplay_frp::netplay_frp_start_guest,

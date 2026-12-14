@@ -23,7 +23,7 @@ use tracing::{info, warn, error};
 /// 客户端 ID (LittleSkin 注册)
 pub const CLIENT_ID: &str = "1475";
 /// 客户端 Secret (LittleSkin 注册)
-pub const CLIENT_SECRET: &str = "";
+pub const CLIENT_SECRET: &str = "7fOyrHefszv3MNLjSjqCFsfqHX7CNOrGpdWT1Dx6";
 /// 回调 URL (必须与 LittleSkin 注册的一致)
 pub const REDIRECT_URI: &str = "http://127.0.0.1/callback";
 /// LittleSkin 基础 URL

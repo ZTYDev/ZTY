@@ -9,7 +9,7 @@ use std::time::Duration;
 // Modrinth API 强制要求设置唯一标识应用的 User-Agent
 // 格式: 用户名/启动器名/版本号 (联系方式)
 // 参考: https://docs.modrinth.com/api/
-const MODRINTH_USER_AGENT: &str = concat!("ZTY/", env!("CARGO_PKG_VERSION"), " (https://github.com/ZTYDev/ZTY)");
+const MODRINTH_USER_AGENT: &str = concat!("zys/zty/", env!("CARGO_PKG_VERSION"), " (18984840076)");
 
 // Modrinth API 限流: 每分钟 300 次请求 (基于 IP)
 // 参考: https://docs.modrinth.com/api/

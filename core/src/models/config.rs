@@ -53,7 +53,7 @@ impl Default for SkinConfig {
             offline_skin_server_url: "https://littleskin.cn".to_string(),
             offline_skin_dir: "offline_skins".to_string(),
             littleskin_client_id: "1475".to_string(),
-            littleskin_client_secret: String::new(),
+            littleskin_client_secret: "7fOyrHefszv3MNLjSjqCFsfqHX7CNOrGpdWT1Dx6".to_string(),
             littleskin_redirect_uri: "http://127.0.0.1/callback".to_string(),
         }
     }

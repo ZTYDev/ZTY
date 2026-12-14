@@ -1,11 +1,10 @@
-﻿<template>
+<template>
   <div class="netplay-view">
-    <!-- 联机方式切换 -->
     <div class="view-header">
       <h2 class="page-title-with-icon"><img src="/icons/RedstoneLampOn.png" alt="" class="mc-icon" />联机 <span class="zty-link-tag">{{ activeTab === 'ztylink' ? 'ZTY-Link' : 'FRP' }}</span></h2>
       <p class="subtitle">
         {{ activeTab === 'ztylink'
-          ? '公共信令免服务器 / 自建信令可中继 / 全 Rust P2P 打洞'
+          ? 'MCLink：公共 MQTT 信令 + 打洞/中继 / WebRTC：数据通道直连 / EasyTier：公共节点虚拟局域网'
           : 'FRP 房主/访客穿透，不需要信令服务器，房主把房间名与密钥发给好友即可' }}
       </p>
     </div>
@@ -19,7 +18,6 @@
       </button>
     </div>
 
-    <!-- ==================== ZTY-Link ==================== -->
     <div v-if="activeTab === 'ztylink'" class="tab-pane">
       <div v-if="netplayStore.error" class="error-banner">
         <i class="pi pi-exclamation-triangle"></i>
@@ -30,8 +28,8 @@
       <div v-if="!netplayStore.isActive" class="mode-switch">
         <button
           v-for="m in modes" :key="m.value" class="mode-btn"
-          :class="{ active: netplayStore.sigMode === m.value }"
-          @click="netplayStore.sigMode = m.value"
+          :class="{ active: netplayStore.mode === m.value }"
+          @click="switchMode(m.value)"
         >
           <i :class="m.icon"></i>
           <span>{{ m.label }}</span>
@@ -39,9 +37,9 @@
         </button>
       </div>
 
-      <div v-if="!netplayStore.isActive && netplayStore.sigMode === 'udp'" class="panel server-panel">
+      <div v-if="!netplayStore.isActive && netplayStore.mode === 'webrtc'" class="panel server-panel">
         <div class="panel-header">
-          <h4><i class="pi pi-server"></i> 内置信令 / 中继服务器</h4>
+          <h4><i class="pi pi-server"></i> WebRTC 信令服务器</h4>
           <div class="server-control">
             <input v-model.number="serverPort" type="number" min="1024" max="65535" placeholder="端口" :disabled="netplayStore.serverRunning" />
             <button v-if="!netplayStore.serverRunning" class="btn btn-primary" @click="startServer">
@@ -54,8 +52,13 @@
         </div>
         <div class="server-status" :class="netplayStore.serverRunning ? 'on' : 'off'">
           <span class="status-dot"></span>
-          <span v-if="netplayStore.serverRunning">运行中 · 信令端口 UDP {{ netplayStore.serverStatus.port }} · 中继端口 TCP {{ netplayStore.serverStatus.port + 1 }} · 当前房间 {{ netplayStore.serverStatus.rooms }}</span>
-          <span v-else>未启动 — 启动后本机即成为信令/中继服务器，好友连接你的局域网 IP 即可加入</span>
+          <span v-if="netplayStore.serverRunning">
+            ws://0.0.0.0:{{ netplayStore.serverStatus.port }} · wss://0.0.0.0:{{ netplayStore.serverStatus.tls_port }} · 当前房间 {{ netplayStore.serverStatus.rooms }}
+            <template v-if="netplayStore.serverStatus.fingerprint">
+              · TLS 指纹 <code class="fp" @click="copyText(netplayStore.serverStatus.fingerprint || '')">{{ netplayStore.serverStatus.fingerprint }}</code>
+            </template>
+          </span>
+          <span v-else>WebRTC 模式需要一台可达的信令服务器：可在房主机器上「一键开服」（ws:// 与自签 wss://），或填写带有效证书的 wss:// 服务器</span>
         </div>
         <div v-if="netplayStore.localIps.length" class="ip-list">
           <span class="label">本机 IP（发给好友）:</span>
@@ -78,17 +81,20 @@
             <label>昵称</label>
             <input v-model="netplayStore.peerName" placeholder="房主" maxlength="24" />
           </div>
-          <div v-if="netplayStore.sigMode === 'udp'" class="form-group">
-            <label>信令服务器地址（本机开服后填 127.0.0.1）</label>
-            <input v-model="netplayStore.signalHost" placeholder="127.0.0.1" />
+          <div v-if="netplayStore.mode === 'webrtc'" class="form-group">
+            <label>信令服务器（ws:// 或 wss://，好友需能访问）</label>
+            <input v-model="netplayStore.signalServer" placeholder="ws://你的IP:8765 或 wss://域名" />
+            <input v-model="netplayStore.tlsFingerprint" placeholder="自签 wss 的 TLS 指纹（可选，64 位十六进制）" />
+          </div>
+          <div v-if="netplayStore.mode === 'easytier'" class="form-group">
+            <label>自定义节点（可选，支持 wss:// TLS，空格/逗号分隔）</label>
+            <input v-model="netplayStore.peers" placeholder="留空使用内置 tcp + wss 节点" />
           </div>
           <button class="btn btn-primary btn-block" :disabled="netplayStore.isLoading" @click="createRoom">
             <i class="pi" :class="netplayStore.isLoading ? 'pi-spin pi-spinner' : 'pi-plus'"></i>
             {{ netplayStore.isLoading ? '正在创建' : '创建房间' }}
           </button>
-          <p class="form-hint">
-            {{ netplayStore.sigMode === 'public' ? '通过公共 MQTT 信令配对，开箱即用（免费公共节点，尽力而为）' : (netplayStore.sigMode === 'udp' ? '通过自建信令配对，打洞失败自动中继兜底' : '手动模式：启动隧道监听，把地址发给玩家直连') }}
-          </p>
+          <p class="form-hint">{{ hostHint }}</p>
         </div>
 
         <div class="panel guest-panel">
@@ -97,7 +103,7 @@
             <label>房间码</label>
             <input v-model="netplayStore.roomCode" placeholder="8 位房间码" maxlength="8" @keyup.enter="joinRoom" />
           </div>
-          <div class="form-group">
+          <div v-if="netplayStore.mode !== 'easytier'" class="form-group">
             <label>本地隧道端口（Minecraft 连接此端口）</label>
             <input v-model.number="netplayStore.localPort" type="number" min="0" max="65535" placeholder="0 = 自动 (25566)" />
           </div>
@@ -105,19 +111,20 @@
             <label>昵称</label>
             <input v-model="netplayStore.peerName" placeholder="玩家" maxlength="24" />
           </div>
-          <div v-if="netplayStore.sigMode === 'udp'" class="form-group">
-            <label>信令服务器地址（房主 IP）</label>
-            <input v-model="netplayStore.signalHost" placeholder="192.168.x.x" />
+          <div v-if="netplayStore.mode === 'webrtc'" class="form-group">
+            <label>信令服务器（房主提供或填自建地址）</label>
+            <input v-model="netplayStore.signalServer" placeholder="ws://房主IP:8765 或 wss://域名" />
+            <input v-model="netplayStore.tlsFingerprint" placeholder="自签 wss 的 TLS 指纹（可选，64 位十六进制）" />
           </div>
-          <div v-if="netplayStore.sigMode === 'manual'" class="form-group">
-            <label>房主地址（ip:端口）</label>
-            <input v-model="netplayStore.manualPeer" placeholder="1.2.3.4:35565" />
+          <div v-if="netplayStore.mode === 'easytier'" class="form-group">
+            <label>自定义节点（可选，需与房主一致）</label>
+            <input v-model="netplayStore.peers" placeholder="留空使用内置 tcp + wss 节点" />
           </div>
           <button class="btn btn-secondary btn-block" :disabled="netplayStore.isLoading" @click="joinRoom">
             <i class="pi" :class="netplayStore.isLoading ? 'pi-spin pi-spinner' : 'pi-arrow-right'"></i>
             {{ netplayStore.isLoading ? '正在连接' : '加入房间' }}
           </button>
-          <p class="form-hint">打洞成功后，Minecraft 中连接 <code>127.0.0.1:{{ effectiveLocalPort }}</code></p>
+          <p class="form-hint">{{ guestHint }}</p>
         </div>
       </div>
 
@@ -131,11 +138,11 @@
             <p class="phase-text">{{ netplayStore.phaseLabel }}</p>
             <p v-if="netplayStore.isHost">
               房间码: <span class="room-code" @click="copyText(netplayStore.roomCode || '')">{{ netplayStore.roomCode }}</span>
-              <span class="mode-badge">{{ netplayStore.sigModeLabel }}</span>
+              <span class="mode-badge">{{ netplayStore.modeLabel }}</span>
             </p>
-            <p v-if="netplayStore.isGuest && netplayStore.isConnected">
-              <span class="p2p-badge">P2P 直连</span>
-              隧道端口: <span class="tunnel-port">{{ netplayStore.status?.local_tunnel_port || effectiveLocalPort }}</span>
+            <p v-if="netplayStore.isConnected">
+              <span class="p2p-badge">{{ netplayStore.isRelay ? '中继模式' : 'P2P 直连' }}</span>
+              <span v-if="netplayStore.isGuest">连接: <span class="tunnel-port">{{ mcAddress }}</span></span>
             </p>
           </div>
           <button class="btn btn-danger" @click="disconnect">
@@ -160,12 +167,13 @@
           <ol v-if="netplayStore.isHost">
             <li>在 Minecraft 中「对局域网开放」（或启动专用服务器），确认端口为 {{ netplayStore.status?.minecraft_port || netplayStore.minecraftPort }}</li>
             <li>将房间码 <strong @click="copyText(netplayStore.roomCode || '')" class="room-code">{{ netplayStore.roomCode }}</strong> 分享给好友（点击复制）</li>
-            <li v-if="netplayStore.sigMode === 'udp'">好友需要你的信令服务器地址：{{ netplayStore.signalHost || '本机 IP' }}（若本机开服）</li>
-            <li>等待好友加入（P2P 打洞自动进行）</li>
+            <li v-if="netplayStore.mode === 'webrtc'">好友需要信令服务器地址：{{ netplayStore.signalServer || '（未填写）' }}</li>
+            <li v-if="netplayStore.mode === 'easytier'">好友在 Minecraft 中连接 <code>{{ mcAddress }}</code>（需管理员身份运行）</li>
+            <li v-else>等待好友加入，{{ netplayStore.mode === 'webrtc' ? 'WebRTC 直连建立后即可进入' : '打洞失败会自动切换 MQTT 中继' }}</li>
           </ol>
           <ol v-else>
-            <li>连接已建立（或打洞中）</li>
-            <li>Minecraft 中连接 <code>127.0.0.1:{{ effectiveLocalPort }}</code></li>
+            <li>等待状态变为「已连接」（打洞/中继自动进行）</li>
+            <li>Minecraft 中连接 <code>{{ mcAddress }}</code></li>
             <li v-if="linkHint">{{ linkHint }}</li>
           </ol>
         </div>
@@ -183,7 +191,6 @@
       </div>
     </div>
 
-    <!-- ==================== FRP 联机 ==================== -->
     <div v-else class="tab-pane">
       <div v-if="frp.error" class="error-banner">
         <i class="pi pi-exclamation-triangle"></i>
@@ -226,7 +233,7 @@
             {{ frp.loading ? '正在创建' : '创建房间' }}
           </button>
           <p class="form-hint">
-            创建后在 Minecraft 中「对局域网开放」或启动专用服务器（端口 {{ frp.hostPort }}），把房间名与密钥发给好友。
+            创建后在 Minecraft 中「对局域网开放」或启动专用服务器（端口 {{ frp.hostPort }}），把房间名与密钥发给好友。流量经穿透服务器中转，双方均为出站连接，无需公网 IP 或端口映射。
           </p>
         </div>
 
@@ -308,18 +315,18 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { useNetplayStore } from '@/stores/netplay'
 import { useFrpNetplayStore } from '@/stores/netplayFrp'
-import type { SignalMode } from '@/api'
+import type { NetplayMode } from '@/api'
 
 const netplayStore = useNetplayStore()
 const frp = useFrpNetplayStore()
 
-const modes: { value: SignalMode; label: string; desc: string; icon: string }[] = [
-  { value: 'public', label: '公共信令', desc: '免服务器 · 开箱即用', icon: 'pi pi-globe' },
-  { value: 'udp', label: '自建信令', desc: '可中继 · 一键开服', icon: 'pi pi-server' },
-  { value: 'manual', label: '手动直连', desc: '已知对方地址', icon: 'pi pi-link' },
+const modes: { value: NetplayMode; label: string; desc: string; icon: string }[] = [
+  { value: 'mclink', label: 'MCLink', desc: '免服务器 · 打洞/中继', icon: 'pi pi-globe' },
+  { value: 'webrtc', label: 'WebRTC', desc: '数据通道 · 需信令服务器', icon: 'pi pi-server' },
+  { value: 'easytier', label: 'EasyTier', desc: '公共节点 · 虚拟局域网', icon: 'pi pi-sitemap' },
 ]
 
-const serverPort = ref(42339)
+const serverPort = ref(8765)
 const logBox = ref<HTMLElement | null>(null)
 const frpLogBox = ref<HTMLElement | null>(null)
 const activeTab = ref<'ztylink' | 'frp'>('ztylink')
@@ -327,18 +334,38 @@ const inviteCopied = ref(false)
 const frpInviteCopied = ref(false)
 
 const effectiveLocalPort = computed(() => netplayStore.localPort || 25566)
+const mcAddress = computed(() =>
+  netplayStore.mode === 'easytier'
+    ? '10.144.144.1:25655'
+    : `127.0.0.1:${netplayStore.status?.local_tunnel_port || effectiveLocalPort.value}`
+)
 
-/** 常见连接问题提示 */
+const hostHint = computed(() => {
+  if (netplayStore.mode === 'mclink') {
+    return 'MCLink：公共 MQTT 信令免服务器，打洞失败会自动经 MQTT 中继，无需公网 IP。'
+  }
+  if (netplayStore.mode === 'easytier') {
+    return 'EasyTier：使用公共节点组建虚拟局域网（内置 wss:// TLS 节点），需以管理员身份运行启动器；好友在 MC 连 10.144.144.1:25655。'
+  }
+  return 'WebRTC：需 WebSocket 信令服务器（支持 wss:// TLS）；自签 wss 需把指纹一起发给好友。'
+})
+const guestHint = computed(() => {
+  if (netplayStore.mode === 'easytier') {
+    return '加入后等待状态变为「已连接」，Minecraft 连接 10.144.144.1:25655（需以管理员身份运行启动器）'
+  }
+  return `加入成功后，Minecraft 中连接 127.0.0.1:${effectiveLocalPort.value}`
+})
+
 const linkHint = computed(() => {
   const phase = netplayStore.currentPhase
-  if (phase === 'Failed') {
-    return '连接失败：请确认防火墙已放行、双方网络可用；公共信令打洞失败时，可切换到「自建信令」模式启用中继兜底。'
+  if (phase.startsWith('Failed')) {
+    return '连接失败：请确认防火墙已放行；WebRTC 在对称 NAT 下可能无法直连，可改用 MCLink（支持中继兜底）。'
   }
   if (phase === 'Punching') {
-    return '正在打洞：对称 NAT 网络可能无法直连，建议使用「自建信令」模式（支持中继兜底）。'
+    return '正在打洞：对称 NAT 或运营商大内网（CGNAT）无法直连，MCLink 会自动切换中继。'
   }
   if (phase === 'WaitingPeer') {
-    return '等待好友加入：请把房间码发给好友，并确认双方使用相同的信令模式。'
+    return '等待好友加入：请把房间码发给好友，并确认双方选择相同的联机方式。'
   }
   return ''
 })
@@ -350,10 +377,7 @@ let unlistenLog: (() => void) | null = null
 let pageVisible = true
 
 async function createRoom() {
-  const result = await netplayStore.createRoom()
-  if (result.success && result.public_addr) {
-    netplayStore.error = `房间已创建！公网地址 ${result.public_addr}`
-  }
+  await netplayStore.createRoom()
 }
 
 async function joinRoom() {
@@ -364,8 +388,12 @@ async function disconnect() {
   await netplayStore.disconnect()
 }
 
+function switchMode(mode: NetplayMode) {
+  netplayStore.mode = mode
+}
+
 async function startServer() {
-  await netplayStore.startServer(serverPort.value || 42339)
+  await netplayStore.startServer(serverPort.value || 8765)
 }
 
 async function stopServer() {
@@ -433,13 +461,14 @@ async function copyInvite() {
   const lines = [
     '【ZTY 联机邀请】',
     `房间码：${netplayStore.roomCode}`,
-    `联机方式：${netplayStore.sigModeLabel}`,
+    `联机方式：${netplayStore.modeLabel}`,
   ]
-  if (netplayStore.sigMode === 'udp') {
-    lines.push(`信令服务器：${netplayStore.signalHost || '本机 IP'}`)
+  if (netplayStore.mode === 'webrtc') {
+    lines.push(`信令服务器：${netplayStore.signalServer || '（请向房主索取）'}`)
+    if (netplayStore.tlsFingerprint) lines.push(`TLS 指纹：${netplayStore.tlsFingerprint}`)
   }
-  if (netplayStore.sigMode === 'manual' && netplayStore.manualPeer) {
-    lines.push(`房主地址：${netplayStore.manualPeer}`)
+  if (netplayStore.mode === 'easytier') {
+    lines.push('连接地址：10.144.144.1:25655（EasyTier 虚拟局域网）')
   }
   lines.push(`Minecraft 端口：${status.minecraft_port || netplayStore.minecraftPort}`)
   lines.push('打开 Minecraft「对局域网开放」后即可加入')
@@ -502,7 +531,6 @@ onMounted(async () => {
   await frp.init()
   await frp.loadServerPorts()
 
-  // 后端联机日志改为事件推送, 不再定时轮询
   try {
     unlistenLog = await listen<{ seq: number; line: string }>('netplay_log', (event) => {
       const line = event.payload?.line
@@ -550,7 +578,6 @@ onUnmounted(() => {
   font-weight: 600;
   color: var(--text-primary);
 }
-/* 页面标识: 等宽小字, 中性描边, 不做渐变徽标 */
 .zty-link-tag {
   padding: 2px 6px;
   border: 1px solid var(--border);
@@ -567,7 +594,6 @@ onUnmounted(() => {
   color: var(--text-secondary);
 }
 
-/* 页签: 下划线式 */
 .mode-tabs {
   display: flex;
   gap: 4px;
@@ -677,7 +703,6 @@ onUnmounted(() => {
 .server-note { font-size: 12px; color: var(--text-muted); }
 .server-control { display: flex; align-items: center; gap: 8px; }
 .server-control input { width: 88px; }
-/* 运行状态: 小圆点 + 文字, 不做发光药丸 */
 .server-status {
   display: flex;
   align-items: center;
@@ -699,6 +724,12 @@ onUnmounted(() => {
 }
 .server-status.on { color: var(--text-primary); }
 .server-status.on .status-dot { background: var(--success); }
+.server-status .fp {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  word-break: break-all;
+  cursor: pointer;
+}
 
 .frp-server-row { display: flex; gap: 8px; }
 .frp-server-row input {
@@ -842,14 +873,12 @@ onUnmounted(() => {
 }
 .phase-text { margin: 0 0 4px; font-size: 13px; color: var(--text-secondary); }
 .status-info p { margin: 2px 0; font-size: 13px; }
-/* 房间码是页面上的关键数字, 单独用主色 + 等宽 */
 .room-code {
   font-family: var(--font-mono);
   font-weight: 500;
   color: var(--primary);
   cursor: pointer;
 }
-/* 模式标注: 纯文字, 不再做彩色药丸 */
 .mode-badge,
 .p2p-badge { margin-left: 8px; font-size: 12px; font-weight: 400; }
 .mode-badge { color: var(--text-muted); }
@@ -899,7 +928,6 @@ onUnmounted(() => {
 }
 
 .log-panel { margin-top: 12px; }
-/* 控制台: 深底 + 等宽 + 中性色正文 */
 .log-box {
   max-height: 200px;
   overflow-y: auto;

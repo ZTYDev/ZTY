@@ -1,14 +1,9 @@
-//! FRP 联机 (xtcp 房主/访客穿透)
-//!
-//! 与「网络映射」共用 frpc 客户端能力, 但独立于映射隧道运行.
-//! 不需要 MSL 平台登录: 默认穿透服务器地址从 MSL 公共接口读取 (无需登录),
-//! 用户也可以自行填写 frps 地址.
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::managers::frp_client::{
-    self, build_xtcp_host_toml, build_xtcp_visitor_toml, frp_instance_dir, FrpRuntime, FrpcKind,
+    self, build_stcp_host_toml, build_stcp_visitor_toml, frp_instance_dir, FrpRuntime, FrpcKind,
 };
 
 const NETPLAY_FRP_LOG_EVENT: &str = "netplay_frp_log";
@@ -17,11 +12,9 @@ const WORK_DIR_NAME: &str = "netplay-frp";
 #[derive(Debug, Clone, Serialize)]
 pub struct FrpNetplayInfo {
     pub active: bool,
-    /// host | guest
     pub role: String,
     pub room: String,
     pub key: String,
-    /// 房主: MC 端口; 访客: 本地隧道端口
     pub local_port: u16,
     pub server_addr: String,
     pub server_port: u16,
@@ -55,7 +48,6 @@ fn inactive_info() -> FrpNetplayInfo {
     }
 }
 
-/// 默认穿透服务器地址 (MSL 公共 P2P 服务器, 公开接口无需登录)
 #[tauri::command]
 pub async fn netplay_frp_default_server() -> Result<serde_json::Value, String> {
     let client = reqwest::Client::builder()
@@ -155,7 +147,6 @@ async fn start_impl(
         });
     }
 
-    // 先停掉已有连接
     {
         let mut guard = state.inner.lock().await;
         if let Some(mut existing) = guard.take() {
@@ -179,7 +170,7 @@ async fn start_impl(
     };
 
     let config_text = if role == "host" {
-        build_xtcp_host_toml(
+        build_stcp_host_toml(
             server_addr.trim(),
             server_port,
             room.trim(),
@@ -187,7 +178,7 @@ async fn start_impl(
             &actual_key,
         )
     } else {
-        build_xtcp_visitor_toml(
+        build_stcp_visitor_toml(
             server_addr.trim(),
             server_port,
             room.trim(),

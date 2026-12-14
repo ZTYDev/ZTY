@@ -1,12 +1,3 @@
-//! FRP 客户端公共能力
-//!
-//! 「网络映射」与「FRP 联机」共用同一套客户端能力:
-//! - 下载 / 解压 frpc 可执行文件 (官方版 / OpenFrp 版)
-//! - 生成 frpc 配置 (TOML / INI)
-//! - 启动进程并采集 stdout/stderr 到日志环形缓冲, 同时推送 Tauri 事件
-//!
-//! 这里不依赖 MSL 平台账号: 官方 frpc 走 MSL 公共下载 API (无需登录),
-//! OpenFrp 版走 OpenFrp 开放接口, 用户只填自己的访问令牌.
 
 use parking_lot::Mutex as PlMutex;
 use std::collections::VecDeque;
@@ -15,19 +6,15 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 
-/// frpc 运行实例
 pub struct FrpRuntime {
     pub child: tokio::process::Child,
     pub stdin: Option<tokio::process::ChildStdin>,
     pub logs: Arc<PlMutex<VecDeque<String>>>,
 }
 
-/// FRP 客户端类型
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrpcKind {
-    /// 官方 frp 客户端
     Official,
-    /// OpenFrp 定制客户端
     OpenFrp,
 }
 
@@ -48,12 +35,10 @@ impl FrpcKind {
     }
 }
 
-/// FRP 数据目录: <数据目录>/frp
 pub fn frp_dir() -> PathBuf {
     crate::utils::get_app_base_dir().join("frp")
 }
 
-/// 某个隧道/联机实例的独立工作目录
 pub fn frp_instance_dir(id: &str) -> PathBuf {
     frp_dir().join(sanitize_dir_name(id))
 }
@@ -70,7 +55,6 @@ fn sanitize_dir_name(id: &str) -> String {
         .collect()
 }
 
-/// 降级: 当前系统是否 Windows (下载地址只提供 Windows 版)
 pub fn frpc_exe_name(kind: FrpcKind) -> &'static str {
     match kind {
         FrpcKind::Official => "frpc.exe",
@@ -87,7 +71,6 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 确保 frpc 可执行文件存在, 不存在时自动下载
 pub async fn ensure_frpc(kind: FrpcKind) -> Result<PathBuf, String> {
     let dir = frp_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建 FRP 目录失败: {}", e))?;
@@ -131,7 +114,6 @@ pub async fn ensure_frpc(kind: FrpcKind) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
-/// 官方 frpc 下载地址: 优先 MSL 公共下载接口 (免登录), 回退 GitHub Release
 async fn resolve_official_frpc_url(client: &reqwest::Client) -> Result<String, String> {
     let api = "https://api.mslmc.cn/v4/download/frpc/Official/amd64?os=10";
     if let Ok(resp) = client.get(api).send().await {
@@ -150,7 +132,6 @@ async fn resolve_official_frpc_url(client: &reqwest::Client) -> Result<String, S
         }
     }
 
-    // 回退: GitHub 最新 Release 的 windows_amd64
     let release: serde_json::Value = client
         .get("https://api.github.com/repos/fatedier/frp/releases/latest")
         .send()
@@ -175,7 +156,6 @@ async fn resolve_official_frpc_url(client: &reqwest::Client) -> Result<String, S
         .ok_or_else(|| "未找到 Windows amd64 版 frpc 下载地址".to_string())
 }
 
-/// OpenFrp frpc 下载地址
 async fn resolve_openfrp_frpc_url(client: &reqwest::Client) -> Result<String, String> {
     let json: serde_json::Value = client
         .get("https://api.openfrp.net/commonQuery/get?key=software")
@@ -240,8 +220,6 @@ fn extract_frpc(zip_path: &Path, dest_exe: &Path) -> Result<(), String> {
     Err("压缩包中未找到 frpc 可执行文件".to_string())
 }
 
-/// 启动 frpc 进程并持续采集日志
-/// - `event`: 日志事件名, 每条日志推送一次 `{ "<id_field>": extra 内容, "line": "..." }`
 pub fn spawn_frpc(
     app_handle: &AppHandle,
     exe: &Path,
@@ -321,7 +299,6 @@ fn pump_output<R>(
     });
 }
 
-/// 去掉终端 ANSI 颜色转义
 pub fn strip_ansi(input: &str) -> String {
     if !input.contains('\x1B') {
         return input.to_string();
@@ -330,7 +307,6 @@ pub fn strip_ansi(input: &str) -> String {
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\x1B' {
-            // 跳过 ESC ... [ 数字;数字 m 形式
             if chars.peek() == Some(&'[') {
                 chars.next();
                 for next in chars.by_ref() {
@@ -346,7 +322,6 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
-/// 检查一个本地端口当前是否已被占用
 pub fn is_port_in_use(port: u16) -> bool {
     if port == 0 {
         return false;
@@ -354,7 +329,6 @@ pub fn is_port_in_use(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
 }
 
-/// 生成自定义 frps 的 frpc.toml
 #[allow(clippy::too_many_arguments)]
 pub fn build_custom_toml(
     server_addr: &str,
@@ -402,58 +376,59 @@ pub fn build_custom_toml(
     )
 }
 
-/// 生成 xtcp 房主配置 (TOML, 适配 frp 0.52+)
-pub fn build_xtcp_host_toml(
+pub fn build_stcp_host_toml(
     server_addr: &str,
     server_port: u16,
     room: &str,
     port: u16,
     key: &str,
 ) -> String {
+    let safe_room = room.replace('"', "_");
+    let safe_key = key.replace('"', "_");
     format!(
-        "serverAddr = \"{}\"\n\
-         serverPort = {}\n\n\
+        "serverAddr = \"{addr}\"\n\
+         serverPort = {sport}\n\n\
          [[proxies]]\n\
-         name = \"{}\"\n\
-         type = \"xtcp\"\n\
-         secretKey = \"{}\"\n\
+         name = \"{name}\"\n\
+         type = \"stcp\"\n\
+         secretKey = \"{key}\"\n\
          localIP = \"127.0.0.1\"\n\
-         localPort = {}\n",
-        server_addr,
-        server_port,
-        room.replace('"', "_"),
-        key.replace('"', "_"),
-        port
+         localPort = {lport}\n",
+        addr = server_addr,
+        sport = server_port,
+        name = safe_room,
+        key = safe_key,
+        lport = port,
     )
 }
 
-/// 生成 xtcp 访客配置
-pub fn build_xtcp_visitor_toml(
+pub fn build_stcp_visitor_toml(
     server_addr: &str,
     server_port: u16,
     room: &str,
     local_port: u16,
     key: &str,
 ) -> String {
+    let safe_room = room.replace('"', "_");
+    let safe_key = key.replace('"', "_");
     format!(
-        "serverAddr = \"{}\"\n\
-         serverPort = {}\n\n\
+        "serverAddr = \"{addr}\"\n\
+         serverPort = {sport}\n\n\
          [[visitors]]\n\
-         name = \"p2p_visitor\"\n\
-         type = \"xtcp\"\n\
-         serverName = \"{}\"\n\
-         secretKey = \"{}\"\n\
+         name = \"relay_visitor\"\n\
+         type = \"stcp\"\n\
+         serverName = \"{name}\"\n\
+         secretKey = \"{key}\"\n\
          bindAddr = \"127.0.0.1\"\n\
-         bindPort = {}\n",
-        server_addr,
-        server_port,
-        room.replace('"', "_"),
-        key.replace('"', "_"),
-        local_port
+         bindPort = {lport}\n",
+        addr = server_addr,
+        sport = server_port,
+        name = safe_room,
+        key = safe_key,
+        lport = local_port,
     )
 }
 
-/// 端口是否可用 (0 表示自动分配)
 pub fn pick_free_port(preferred: u16) -> u16 {
     if preferred != 0 && !is_port_in_use(preferred) {
         return preferred;

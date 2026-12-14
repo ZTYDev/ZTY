@@ -1025,7 +1025,7 @@ function formatAdapterName(adapterId: GradientFormatId): string {
     font-family: 'axolotl-lab-minecraft';
     font-style: normal;
     font-weight: 400;
-    src: local('Minecraft AE'), local('Minecraft'), local('Consolas');
+    src: url('../../assets/lab/Minecraft_AE.ttf') format('truetype');
 }
 
 .lab-workbench {

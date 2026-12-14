@@ -5,9 +5,7 @@ use std::time::Duration;
 // uapis.cn 翻译 API
 // 文档: https://uapis.cn/docs/api-reference/post-translate-text
 const UAPIS_TRANSLATE_URL: &str = "https://uapis.cn/api/v1/translate/text";
-fn uapis_api_key() -> String {
-    std::env::var("ZTY_UAPIS_API_KEY").unwrap_or_default()
-}
+const UAPIS_API_KEY: &str = "uapi-e1xxzkeyxetqvmFott4z56Vo8eNyRfqv_ZJ-fyHF";
 
 pub struct TranslateClient {
     client: Client,
@@ -38,15 +36,10 @@ impl TranslateClient {
             return Ok(text.to_string());
         }
 
-        let api_key = uapis_api_key();
-        if api_key.is_empty() {
-            return Err("未配置翻译 API Key（环境变量 ZTY_UAPIS_API_KEY）".to_string());
-        }
-
         let response = self
             .client
             .post(UAPIS_TRANSLATE_URL)
-            .header("Authorization", format!("Bearer {}", api_key))
+            .header("Authorization", format!("Bearer {}", UAPIS_API_KEY))
             .header("Content-Type", "application/json")
             .query(&[("to_lang", to_lang)])
             .json(&serde_json::json!({ "text": text }))

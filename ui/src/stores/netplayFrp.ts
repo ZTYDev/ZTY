@@ -11,18 +11,12 @@ import {
   type FrpNetplayInfo,
 } from '@/api/frp'
 
-/**
- * FRP 联机 (xtcp 房主/访客穿透)
- *
- * 与 ZTY-Link 信令模式独立: 不需要信令服务器, 房主把房间名 + 密钥给访客即可.
- */
 export const useFrpNetplayStore = defineStore('netplayFrp', () => {
   const info = ref<FrpNetplayInfo | null>(null)
   const logs = ref<string[]>([])
   const loading = ref(false)
   const error = ref<string | null>(null)
 
-  // 表单
   const serverAddr = ref('')
   const serverPort = ref(7000)
   const room = ref('')
@@ -85,7 +79,6 @@ export const useFrpNetplayStore = defineStore('netplayFrp', () => {
       const lines = await netplayFrpLogs()
       if (lines.length) logs.value = lines
     } catch {
-      // 忽略
     }
   }
 

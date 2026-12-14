@@ -10,80 +10,71 @@ import {
   netplayServerStop,
   netplayGetServerStatus,
   netplayGetLocalIps,
-  netplayDetectNat,
   type NetplayStatus,
   type NetplayLogs,
   type CreateRoomResult,
   type JoinRoomResult,
   type ServerStatus,
-  type SignalMode,
+  type NetplayMode,
 } from '@/api'
 
 export const useNetplayStore = defineStore('netplay', () => {
-  // 状态
   const status = ref<NetplayStatus | null>(null)
   const logs = ref<NetplayLogs>({ seq: 0, lines: [] })
   const localIps = ref<string[]>([])
-  const serverStatus = ref<ServerStatus>({ running: false, port: 42339, rooms: 0 })
+  const serverStatus = ref<ServerStatus>({ running: false, port: 8765, tls_port: 8766, rooms: 0, fingerprint: null })
   const isLoading = ref(false)
   const error = ref<string | null>(null)
 
-  // 表单状态
   const roomCode = ref('')
   const minecraftPort = ref(25565)
   const peerName = ref('')
-  const sigMode = ref<SignalMode>('public')
-  const signalHost = ref('')
-  const manualPeer = ref('')
+  const mode = ref<NetplayMode>('mclink')
+  const signalServer = ref('')
+  const tlsFingerprint = ref('')
+  const peers = ref('')
   const localPort = ref(0)
 
-  // 计算属性
   const isActive = computed(() => status.value?.active ?? false)
   const isHost = computed(() => status.value?.role === 'Host')
   const isGuest = computed(() => status.value?.role === 'Guest')
+  const currentPhase = computed(() => status.value?.phase ?? 'Idle')
   const isConnected = computed(() => {
     const phase = currentPhase.value
     return phase === 'TunnelReady' || phase === 'Relaying'
   })
-  const isWaiting = computed(() => currentPhase.value === 'WaitingPeer')
-  const isPunching = computed(() => currentPhase.value === 'Punching')
-  const isFailed = computed(() => currentPhase.value === 'Failed')
+  const isRelay = computed(() => status.value?.relay ?? false)
   const serverRunning = computed(() => serverStatus.value.running)
-
-  const currentPhase = computed(() => status.value?.phase ?? 'Idle')
 
   const phaseLabel = computed(() => {
     const phase = currentPhase.value
     const labels: Record<string, string> = {
       'Idle': '空闲',
-      'ConnectingRelay': '连接中继服务器...',
-      'WaitingPeer': '等待他人加入...',
-      'NatDetecting': '检测 NAT 类型...',
-      'UpnpMapping': 'UPnP 端口映射...',
-      'Punching': '正在穿透...',
+      'WaitingPeer': '等待玩家加入...',
+      'Punching': '正在打洞...',
       'Connecting': '正在建立连接...',
       'TunnelReady': 'P2P 直连已建立',
       'Relaying': '中继连接已建立',
       'Failed': '连接失败',
       'Disconnected': '已断开',
     }
+    if (phase.startsWith('Failed(')) return '连接失败'
     return labels[phase] || phase
   })
 
-  const sigModeLabel = computed(() => {
-    const labels: Record<string, string> = {
-      'public': '公共信令（免服务器）',
-      'udp': '自建信令（可中继）',
-      'manual': '手动直连',
-    }
-    return labels[sigMode.value] || sigMode.value
+  const modeLabel = computed(() => {
+    if (mode.value === 'webrtc') return 'WebRTC 数据通道'
+    if (mode.value === 'easytier') return 'EasyTier 虚拟局域网'
+    return 'MCLink 打洞/中继'
   })
 
   async function fetchStatus() {
     try {
       status.value = await netplayGetStatus()
       if (status.value?.room_code) roomCode.value = status.value.room_code
-      if (status.value?.sig_mode) sigMode.value = status.value.sig_mode as SignalMode
+      if (status.value?.mode === 'Webrtc') mode.value = 'webrtc'
+      if (status.value?.mode === 'Easytier') mode.value = 'easytier'
+      if (status.value?.mode === 'Mclink') mode.value = 'mclink'
       if (status.value?.minecraft_port) minecraftPort.value = status.value.minecraft_port
     } catch (e) {
       console.warn('获取联机状态失败:', e)
@@ -105,8 +96,10 @@ export const useNetplayStore = defineStore('netplay', () => {
       const result = await netplayCreateRoom(
         minecraftPort.value,
         peerName.value || '房主',
-        sigMode.value,
-        signalHost.value || '127.0.0.1'
+        mode.value,
+        mode.value === 'webrtc' ? signalServer.value : '',
+        mode.value === 'easytier' ? peers.value : '',
+        mode.value === 'webrtc' ? tlsFingerprint.value : ''
       )
       if (result.success) {
         roomCode.value = result.room_code
@@ -116,15 +109,14 @@ export const useNetplayStore = defineStore('netplay', () => {
       }
       return result
     } catch (e: any) {
-      error.value = e.message || '创建房间失败'
+      error.value = e?.message || String(e) || '创建房间失败'
       return {
         success: false,
         room_code: '',
         p2p_listen_port: 0,
         signal_port: 0,
-        link_mode: sigMode.value,
-        upnp_external_addr: null,
-        public_addr: null,
+        link_mode: mode.value,
+        signal_server: null,
         message: error.value || '创建房间失败',
       }
     } finally {
@@ -138,11 +130,12 @@ export const useNetplayStore = defineStore('netplay', () => {
     try {
       const result = await netplayJoinRoom(
         roomCode.value,
-        sigMode.value,
-        signalHost.value || '127.0.0.1',
         peerName.value || '玩家',
         localPort.value,
-        manualPeer.value
+        mode.value,
+        mode.value === 'webrtc' ? signalServer.value : '',
+        mode.value === 'easytier' ? peers.value : '',
+        mode.value === 'webrtc' ? tlsFingerprint.value : ''
       )
       if (result.success) {
         await fetchStatus()
@@ -151,11 +144,11 @@ export const useNetplayStore = defineStore('netplay', () => {
       }
       return result
     } catch (e: any) {
-      error.value = e.message || '加入房间失败'
+      error.value = e?.message || String(e) || '加入房间失败'
       return {
         success: false,
         local_port: localPort.value,
-        link_mode: sigMode.value,
+        link_mode: mode.value,
         message: error.value || '加入房间失败',
       }
     } finally {
@@ -171,7 +164,7 @@ export const useNetplayStore = defineStore('netplay', () => {
       error.value = null
       await fetchLogs()
     } catch (e: any) {
-      error.value = e.message || '断开失败'
+      error.value = e?.message || '断开失败'
     }
   }
 
@@ -183,15 +176,18 @@ export const useNetplayStore = defineStore('netplay', () => {
     }
   }
 
-  async function startServer(port: number = 42339) {
+  async function startServer(port: number = 8765) {
     isLoading.value = true
     error.value = null
     try {
       serverStatus.value = await netplayServerStart(port)
+      if (!signalServer.value) {
+        signalServer.value = `ws://127.0.0.1:${serverStatus.value.port}`
+      }
       await fetchLogs()
       return serverStatus.value
     } catch (e: any) {
-      error.value = e.message || '启动信令服务器失败'
+      error.value = e?.message || '启动信令服务器失败'
       return null
     } finally {
       isLoading.value = false
@@ -201,10 +197,10 @@ export const useNetplayStore = defineStore('netplay', () => {
   async function stopServer() {
     try {
       await netplayServerStop()
-      serverStatus.value = { running: false, port: serverStatus.value.port, rooms: 0 }
+      serverStatus.value = { running: false, port: serverStatus.value.port, tls_port: serverStatus.value.tls_port, rooms: 0, fingerprint: null }
       await fetchLogs()
     } catch (e: any) {
-      error.value = (e as any)?.message || '停止信令服务器失败'
+      error.value = e?.message || '停止信令服务器失败'
     }
   }
 
@@ -216,21 +212,12 @@ export const useNetplayStore = defineStore('netplay', () => {
     }
   }
 
-  async function detectNat() {
-    try {
-      return await netplayDetectNat()
-    } catch (e: any) {
-      console.warn('NAT 检测失败:', e)
-      return { nat_type: 'Unknown', public_addr: null, stun_server: '' }
-    }
-  }
-
   return {
     status, logs, localIps, serverStatus, isLoading, error,
-    roomCode, minecraftPort, peerName, sigMode, signalHost, manualPeer, localPort,
-    isActive, isHost, isGuest, isConnected, isWaiting, isPunching, isFailed,
-    serverRunning, currentPhase, phaseLabel, sigModeLabel,
+    roomCode, minecraftPort, peerName, mode, signalServer, tlsFingerprint, peers, localPort,
+    isActive, isHost, isGuest, isConnected, isRelay, serverRunning,
+    currentPhase, phaseLabel, modeLabel,
     fetchStatus, fetchLogs, createRoom, joinRoom, disconnect,
-    fetchLocalIps, startServer, stopServer, fetchServerStatus, detectNat,
+    fetchLocalIps, startServer, stopServer, fetchServerStatus,
   }
 })
