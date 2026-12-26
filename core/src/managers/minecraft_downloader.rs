@@ -330,6 +330,7 @@ pub struct LibraryInfo {
     pub direct_base: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct MinecraftDownloader {
     pub base_path: PathBuf,
     /// 游戏目录名（如 ".minecraft"），相对 base_path 解析；若为绝对路径则直接使用
@@ -1344,6 +1345,16 @@ impl MinecraftDownloader {
         version_json: &VersionJson,
         progress_callback: Option<&(dyn Fn(u64, u64) + Send + Sync)>,
     ) -> Result<PathBuf, String> {
+        self.download_version_jar_with_cancel(version_json, progress_callback, None)
+            .await
+    }
+
+    pub async fn download_version_jar_with_cancel(
+        &self,
+        version_json: &VersionJson,
+        progress_callback: Option<&(dyn Fn(u64, u64) + Send + Sync)>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> Result<PathBuf, String> {
         info!("下载版本 {} 的客户端JAR...", version_json.id);
 
         let versions_dir = self.versions_dir();
@@ -1413,7 +1424,17 @@ impl MinecraftDownloader {
                 jar_url.clone()
             };
 
-            match self.download_file_with_progress(&current_url, &jar_path, jar_size, progress_callback).await {
+            match Self::download_file_impl(
+                &self.http_client,
+                &current_url,
+                &jar_path,
+                jar_size,
+                cancel_flag.clone(),
+                progress_callback,
+                self.control.as_deref(),
+            )
+            .await
+            {
                 Ok(_) => {
                     // Bug D-04 修复: 下载完成后校验 SHA1, 校验失败则删除文件并重试
                     if let Some(sha) = &jar_sha {

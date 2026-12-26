@@ -40,7 +40,7 @@
           </div>
         </div>
 
-        <nav class="nav-center" data-tauri-drag-region-exclude aria-label="主导航">
+        <nav class="nav-center" aria-label="主导航">
           <router-link
             v-for="item in navItems"
             :key="item.path"
@@ -55,7 +55,7 @@
           </router-link>
         </nav>
 
-        <div class="nav-right" data-tauri-drag-region-exclude>
+        <div class="nav-right" data-tauri-drag-region>
           <button class="icon-btn" @click="showToolbox = true" title="工具箱">
             <i class="pi pi-briefcase"></i>
           </button>
@@ -71,7 +71,7 @@
               <i class="pi pi-minus"></i>
             </button>
             <button class="window-btn maximize" @click="toggleMaximize" title="最大化">
-              <i :class="isMaximized ? 'pi pi-window-minimize' : 'pi pi-window-maximize'"></i>
+              <i :class="isMaximized ? 'pi pi-window-restore' : 'pi pi-window-maximize'"></i>
             </button>
             <button class="window-btn close" @click="closeWindow" title="关闭">
               <i class="pi pi-times"></i>
@@ -852,7 +852,7 @@ onUnmounted(() => {
 /* ===== 内容区 ===== */
 .main-content {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   flex: 1;
   min-height: 0;
   padding: 20px 24px 24px;
@@ -1081,7 +1081,7 @@ onUnmounted(() => {
 /* ===== ZTY 原版顶部导航样式: 覆盖上面美西螈风格的胶囊导航 ===== */
 .top-nav {
   position: relative;
-  z-index: 3;
+  z-index: 1;
   flex: 0 0 auto;
   height: 56px;
   min-width: 0;

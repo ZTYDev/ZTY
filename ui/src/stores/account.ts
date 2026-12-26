@@ -126,9 +126,15 @@ export const useAccountStore = defineStore('account', () => {
     accounts.value.find(a => a.uuid === selectedAccountId.value) || null
   )
 
-  const activeAccount = computed(() =>
-    accounts.value.find(a => a.active) || null
-  )
+  const activeAccount = computed(() => {
+    const official = accounts.value.find(
+      a => a.active && (a.account_type === 'microsoft' || a.account_type === 'mojang')
+    )
+    if (official) return official
+    const station = accounts.value.find(a => a.active && a.account_type === 'yggdrasil')
+    if (station) return station
+    return accounts.value.find(a => a.active) || null
+  })
 
   async function loadAccounts() {
     loading.value = true
@@ -230,6 +236,23 @@ export const useAccountStore = defineStore('account', () => {
             expires_at: acc.expires_at ?? null,
             avatarUrl: resolveAvatarUrl(partial),
           } as Account)
+        }
+      }
+
+      const hasOfficialSelection = !!msResult.selected_uuid
+      const hasStationSelection = !!yggResult.selected
+      if (hasOfficialSelection || hasStationSelection) {
+        for (const acc of merged) {
+          const type = acc.account_type
+          const isStation = type === 'yggdrasil'
+          const isOfficial = type === 'microsoft' || type === 'mojang'
+          if (hasOfficialSelection && !isOfficial) {
+            acc.active = false
+            acc.is_selected = false
+          } else if (!hasOfficialSelection && hasStationSelection && !isStation) {
+            acc.active = false
+            acc.is_selected = false
+          }
         }
       }
 

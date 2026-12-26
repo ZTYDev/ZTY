@@ -320,6 +320,25 @@ pub async fn wait_for_game_window(
     }
 }
 
+pub fn terminate_game_process(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        crate::utils::hide_console_window(&mut cmd);
+        let _ = cmd.output();
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
+}
+
 /// Java 获取方式选择
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -381,6 +400,18 @@ pub struct GameLaunchConfig {
 
 fn default_true() -> bool {
     true
+}
+
+async fn wait_for_cancel_flag(cancel: Option<Arc<AtomicBool>>) {
+    let Some(flag) = cancel else {
+        return std::future::pending().await;
+    };
+    loop {
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 /// 首次启动时写入默认 options.txt (简体中文).
@@ -2666,7 +2697,8 @@ impl GameLauncher {
         // 否则启动名额会被占住, 用户无法立即启动其他版本.
         const VERIFY_BATCH: usize = 16;
         let mut removed = 0usize;
-        for chunk in targets.chunks(VERIFY_BATCH) {
+        let target_count = targets.len();
+        for (chunk_index, chunk) in targets.chunks(VERIFY_BATCH).enumerate() {
             if let Some(flag) = &cancel {
                 if flag.load(Ordering::SeqCst) {
                     return Err("启动已取消".to_string());
@@ -2748,6 +2780,14 @@ impl GameLauncher {
                     return Err("启动已取消".to_string());
                 }
             }
+            let verified = (chunk_index * VERIFY_BATCH + chunk.len()).min(target_count);
+            self.send_progress(LaunchProgress {
+                phase: LaunchPhase::PreparingLaunch,
+                phase_progress: 50.0 + verified as f64 / target_count.max(1) as f64 * 50.0,
+                total_progress: 42.5 + verified as f64 / target_count.max(1) as f64 * 1.5,
+                message: format!("正在校验游戏文件 ({}/{})...", verified, target_count),
+                details: Some("首次校验后，未变化的文件会直接复用结果".to_string()),
+            });
         }
 
         // 校验通过后写回缓存, 后续启动无需再次哈希未变化的文件
@@ -2909,15 +2949,14 @@ impl GameLauncher {
         );
 
         let version_id = config.version_id.clone();
-        // 使用配置中传入的游戏目录（支持绝对路径和相对路径）
-        let game_dir = {
-            let p = std::path::Path::new(&config.game_directory);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                self.base_path.join(&config.game_directory)
-            }
+        let game_dir = if config.game_directory.is_absolute() {
+            config.game_directory.clone()
+        } else {
+            self.base_path.join(&config.game_directory)
         };
+        let mut launch_downloader = (*self.downloader).clone();
+        launch_downloader.game_directory = game_dir.to_string_lossy().into_owned();
+        let launch_downloader = Arc::new(launch_downloader);
         let version_dir = game_dir.join("versions").join(&version_id);
         // 版本隔离: 游戏数据目录默认与安装目录相同;
         // 开启后使用 ZTY 数据目录下的 instances/<version_id> 作为 --gameDir,
@@ -3096,36 +3135,62 @@ impl GameLauncher {
         // === 用 MinecraftDownloader 真实下载版本 JSON 和 JAR ===
         // 模组加载器版本使用父版本 (原版) ID 进行下载, 因为其自身不在 Mojang 清单中,
         // 且其 version.json 通常不含 downloads.client 字段.
-        let downloader = self.downloader.clone();
+        let downloader = launch_downloader.clone();
         let version_id_for_json = version_id_for_download.clone();
-        // 方法现在都是 async，直接 await 不需要 spawn_blocking（使用 async reqwest）
-        let version_json = downloader.get_version_json(&version_id_for_json).await
-            .map_err(|e| format!("获取版本 JSON 失败: {}", e))?;
+        let preparation_cancel = self.cancel_flag.read().await.clone();
+        self.send_progress(LaunchProgress {
+            phase: LaunchPhase::PreparingLaunch,
+            phase_progress: 10.0,
+            total_progress: 35.2,
+            message: "正在读取版本信息...".to_string(),
+            details: Some(format!("版本: {}", version_id_for_json)),
+        });
+        let version_json = tokio::select! {
+            result = downloader.get_version_json(&version_id_for_json) => {
+                result.map_err(|e| format!("获取版本 JSON 失败: {}", e))?
+            }
+            _ = wait_for_cancel_flag(preparation_cancel.clone()) => {
+                return Err("启动已取消".to_string());
+            }
+        };
 
         // === 启动前完整性校验 (客户端 JAR): 设置中可关闭, 默认开启 ===
         // 大小/SHA1 不匹配时删除文件, 交给 download_version_jar 自动重新下载补全
         if config.verify_integrity && version_jar.exists() {
+            self.send_progress(LaunchProgress {
+                phase: LaunchPhase::PreparingLaunch,
+                phase_progress: 25.0,
+                total_progress: 35.5,
+                message: "正在校验客户端 JAR...".to_string(),
+                details: version_jar.file_name().map(|name| name.to_string_lossy().into_owned()),
+            });
             let jar_path = version_jar.clone();
             let expected_size = version_json.downloads.client.size;
             let expected_sha1 = version_json.downloads.client.sha1.clone();
-            let broken = tokio::task::spawn_blocking(move || -> bool {
-                if let Some(expected) = expected_size {
-                    if let Ok(meta) = std::fs::metadata(&jar_path) {
-                        if meta.len() != expected as u64 {
-                            return true;
+            let jar_verify_cancel = preparation_cancel.clone();
+            let broken = tokio::select! {
+                result = tokio::task::spawn_blocking(move || -> bool {
+                    if let Some(expected) = expected_size {
+                        if let Ok(meta) = std::fs::metadata(&jar_path) {
+                            if meta.len() != expected as u64 {
+                                return true;
+                            }
                         }
                     }
+                    if let Some(sha) = expected_sha1.as_deref() {
+                        return match Self::compute_file_sha1_hex(&jar_path) {
+                            Ok(actual) => !actual.eq_ignore_ascii_case(sha),
+                            Err(_) => true,
+                        };
+                    }
+                    false
+                }) => {
+                    result.map_err(|e| format!("JAR 完整性校验任务失败: {}", e))?
                 }
-                if let Some(sha) = expected_sha1.as_deref() {
-                    return match Self::compute_file_sha1_hex(&jar_path) {
-                        Ok(actual) => !actual.eq_ignore_ascii_case(sha),
-                        Err(_) => true,
-                    };
+                _ = wait_for_cancel_flag(jar_verify_cancel) => {
+                    return Err("启动已取消".to_string());
                 }
-                false
-            })
-            .await
-            .map_err(|e| format!("JAR 完整性校验任务失败: {}", e))?;
+            };
 
             if broken {
                 warn!("[完整性校验] 客户端 JAR 损坏, 删除后重新下载: {:?}", version_jar);
@@ -3133,8 +3198,54 @@ impl GameLauncher {
             }
         }
 
-        let _ = downloader.download_version_jar(&version_json, None).await
-            .map_err(|e| format!("下载版本 JAR 失败: {}", e))?;
+        let jar_progress_launcher = self.clone();
+        let last_jar_progress = parking_lot::Mutex::new(None::<std::time::Instant>);
+        let jar_progress = move |downloaded: u64, total: u64| {
+            let now = std::time::Instant::now();
+            let should_emit = {
+                let mut last = last_jar_progress.lock();
+                let completed = total > 0 && downloaded >= total;
+                let elapsed = last.is_none_or(|time| now.duration_since(time) >= std::time::Duration::from_millis(200));
+                if completed || elapsed {
+                    *last = Some(now);
+                    true
+                } else {
+                    false
+                }
+            };
+            if !should_emit {
+                return;
+            }
+            let fraction = if total == 0 {
+                0.0
+            } else {
+                (downloaded as f64 / total as f64).clamp(0.0, 1.0)
+            };
+            jar_progress_launcher.send_progress(LaunchProgress {
+                phase: LaunchPhase::PreparingLaunch,
+                phase_progress: 30.0 + fraction * 60.0,
+                total_progress: 35.8 + fraction * 5.2,
+                message: if downloaded >= total && total > 0 {
+                    "客户端 JAR 下载完成，正在校验...".to_string()
+                } else {
+                    "正在下载客户端 JAR...".to_string()
+                },
+                details: Some(format!("已下载 {:.1} / {:.1} MB", downloaded as f64 / 1_048_576.0, total as f64 / 1_048_576.0)),
+            });
+        };
+        let jar_download = downloader.download_version_jar_with_cancel(
+            &version_json,
+            Some(&jar_progress),
+            preparation_cancel.clone(),
+        );
+        tokio::select! {
+            result = jar_download => {
+                result.map_err(|e| format!("下载版本 JAR 失败: {}", e))?;
+            }
+            _ = wait_for_cancel_flag(preparation_cancel.clone()) => {
+                return Err("启动已取消".to_string());
+            }
+        }
 
         if !version_jar.exists() {
             return Err(format!("找不到客户端 JAR: {:?}", version_jar));
@@ -3211,6 +3322,9 @@ impl GameLauncher {
             message: "正在验证库文件...".to_string(),
             details: Some(format!("共有 {} 个库文件", filtered_libraries.len())),
         });
+        if self.is_cancelled().await {
+            return Err("启动已取消".to_string());
+        }
 
         // === 启动前完整性校验 (依赖库): 设置中可关闭, 默认开启 ===
         // 校验所有库文件 SHA1, 损坏的文件删除后由下方缺失库下载逻辑自动补全
@@ -3314,7 +3428,7 @@ impl GameLauncher {
                 details: Some("准备开始下载".to_string()),
             });
 
-            let downloader_ref = self.downloader.clone();
+            let downloader_ref = launch_downloader.clone();
             let launcher_arc = self.progress_callback.clone();
             let cancel_flag_arc = self.cancel_flag.clone();
             let version_id_for_lib = version_id_for_download.clone();
@@ -3425,7 +3539,7 @@ impl GameLauncher {
         });
 
         {
-            let downloader_ref = self.downloader.clone();
+            let downloader_ref = launch_downloader.clone();
             let launcher_arc = self.progress_callback.clone();
             let cancel_flag_arc = self.cancel_flag.clone();
             let version_id_for_assets = version_id_for_download.clone();
@@ -3710,7 +3824,9 @@ impl GameLauncher {
         }
 
         // 2. 添加内存参数
-        jvm_args.push(format!("-Xms{}M", config.min_memory_mb));
+        if config.min_memory_mb > 0 {
+            jvm_args.push(format!("-Xms{}M", config.min_memory_mb));
+        }
         jvm_args.push(format!("-Xmx{}M", config.max_memory_mb));
 
         // 3. 从 version.json 解析 JVM 参数（替换 -cp ${classpath}）
@@ -3958,7 +4074,14 @@ impl GameLauncher {
         );
         info!("Natives 目录: {:?} (存在: {})", natives_dir, natives_dir.exists());
         info!("主类: {}", main_class);
-        info!("内存: -Xms{}M -Xmx{}M", config.min_memory_mb, config.max_memory_mb);
+        if config.min_memory_mb > 0 {
+            info!(
+                "内存: -Xms{}M -Xmx{}M",
+                config.min_memory_mb, config.max_memory_mb
+            );
+        } else {
+            info!("内存: 堆下限跟随系统默认 -Xmx{}M", config.max_memory_mb);
+        }
         info!("Classpath 长度: {} bytes / {} 个条目", classpath.len(), cp_count);
 
         // 详细记录 JVM 参数（用于诊断）
@@ -4431,7 +4554,7 @@ impl GameLauncher {
             &mut child,
             240,  // 4分钟超时
             500,  // 每500ms检测一次
-            cancel_for_window,
+            cancel_for_window.clone(),
             |progress| {
                 // 使用闭包方式调用，因为 launch_game 是 async 函数
                 let _ = self.send_progress(progress);
@@ -4447,6 +4570,21 @@ impl GameLauncher {
                 let mut early_exit: Option<std::process::ExitStatus> = None;
                 for _ in 0..8 {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    if let Some(flag) = &cancel_for_window {
+                        if flag.load(Ordering::SeqCst) {
+                            warn!("窗口已出现但用户取消启动, 终止游戏进程 PID={}", pid);
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            self.send_progress(LaunchProgress {
+                                phase: LaunchPhase::Cancelled,
+                                phase_progress: 0.0,
+                                total_progress: 0.0,
+                                message: "启动已取消".to_string(),
+                                details: Some("游戏进程已被终止".to_string()),
+                            });
+                            return Err("启动已取消".to_string());
+                        }
+                    }
                     match child.try_wait() {
                         Ok(Some(status)) => {
                             early_exit = Some(status);
@@ -4744,5 +4882,104 @@ fn get_os_name() -> &'static str {
         "windows" => "windows",
         "macos" => "osx",
         _ => "linux",
+    }
+}
+
+#[cfg(test)]
+mod launch_preparation_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    #[tokio::test]
+    async fn launch_uses_configured_game_directory_for_version_cache() {
+        let root = std::env::temp_dir().join(format!(
+            "zty-launch-game-dir-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let game_dir = root.join("custom-game");
+        let version_id = "zty-local-cache-regression";
+        let version_dir = game_dir.join("versions").join(version_id);
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join(format!("{version_id}.json")),
+            serde_json::json!({
+                "id": version_id,
+                "libraries": [],
+                "assetIndex": {
+                    "id": "1",
+                    "url": "http://127.0.0.1/asset-index.json",
+                    "sha1": null,
+                    "size": null
+                },
+                "downloads": {
+                    "client": {
+                        "url": "http://127.0.0.1/client.jar",
+                        "sha1": null,
+                        "size": 4
+                    }
+                },
+                "mainClass": "net.minecraft.client.main.Main",
+                "javaVersion": { "component": "java-runtime-gamma", "majorVersion": 17 }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(version_dir.join(format!("{version_id}.jar")), b"jar!").unwrap();
+        let fake_java = root.join("fake-javaw.exe");
+        std::fs::write(&fake_java, b"java").unwrap();
+
+        let launcher = GameLauncher::new(root.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        launcher.set_cancel_flag(cancel.clone()).await;
+        let cancel_for_progress = cancel.clone();
+        launcher
+            .set_progress_callback(move |progress| {
+                if progress.total_progress == 42.5 {
+                    cancel_for_progress.store(true, Ordering::SeqCst);
+                }
+            })
+            .await;
+
+        let config = GameLaunchConfig {
+            version_id: version_id.to_string(),
+            username: "Tester".to_string(),
+            uuid: None,
+            access_token: None,
+            user_type: None,
+            game_directory: game_dir,
+            isolated: false,
+            custom_java_path: Some(fake_java),
+            auto_download_java: false,
+            preferred_distribution: "temurin".to_string(),
+            custom_jvm_args: Vec::new(),
+            custom_game_args: Vec::new(),
+            min_memory_mb: 512,
+            max_memory_mb: 1024,
+            width: None,
+            height: None,
+            fullscreen: false,
+            server_address: None,
+            server_port: None,
+            java_choice: None,
+            authlib_injector_args: Vec::new(),
+            verify_integrity: false,
+        };
+
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            launcher.launch_game(config),
+        )
+        .await
+        .expect("launch preparation timed out");
+
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            result.as_ref().is_err_and(|error| error.contains("取消")),
+            "expected cached version files to be accepted and launch to reach cancellation checkpoint, got {result:?}"
+        );
     }
 }

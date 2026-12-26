@@ -22,6 +22,7 @@ pub mod authlib_injector;
 pub mod blueprint;
 pub mod mcp;
 pub mod offline_skin;
+pub mod world_backup;
 
 pub use auth_flow::*;
 pub use config_manager::ConfigManager;

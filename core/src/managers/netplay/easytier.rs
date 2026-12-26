@@ -100,25 +100,85 @@ async fn resolve_zip_url(client: &reqwest::Client) -> String {
     FALLBACK_ZIP.to_string()
 }
 
+fn render_download_progress(label: &str, received: u64, total: u64) -> String {
+    const WIDTH: usize = 24;
+    let received_mb = received as f64 / 1048576.0;
+    if total == 0 {
+        return format!("{} 已下载 {:.1} MB", label, received_mb);
+    }
+    let ratio = (received as f64 / total as f64).clamp(0.0, 1.0);
+    let filled = (ratio * WIDTH as f64).round() as usize;
+    let bar = format!(
+        "{}{}",
+        "\u{2588}".repeat(filled.min(WIDTH)),
+        "\u{2591}".repeat(WIDTH - filled.min(WIDTH))
+    );
+    format!(
+        "{} [{}] {:>5.1}%  {:.1}/{:.1} MB",
+        label,
+        bar,
+        ratio * 100.0,
+        received_mb,
+        total as f64 / 1048576.0
+    )
+}
+
 async fn download_zip(state: &NetplayState, client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     let mut candidates = vec![url.to_string()];
     for mirror in MIRRORS {
         candidates.push(format!("{}{}", mirror, url));
     }
     let mut last = String::new();
-    for candidate in candidates {
-        state.log(format!("下载 EasyTier 内核：{}", candidate));
-        match client.get(&candidate).send().await {
+    for (index, candidate) in candidates.iter().enumerate() {
+        state.log(format!("下载 EasyTier 内核（线路 {}）：{}", index + 1, candidate));
+        match client.get(candidate).send().await {
             Ok(response) if response.status().is_success() => {
-                match response.bytes().await {
-                    Ok(bytes) if bytes.len() > 1024 * 1024 => return Ok(bytes.to_vec()),
-                    Ok(bytes) => last = format!("文件过小: {} 字节", bytes.len()),
-                    Err(e) => last = e.to_string(),
+                let total = response.content_length().unwrap_or(0);
+                let mut received: u64 = 0;
+                let mut buffer: Vec<u8> = Vec::with_capacity(total as usize);
+                let mut stream = response.bytes_stream();
+                let mut last_report = std::time::Instant::now();
+                let mut stream_error: Option<String> = None;
+                state.log_progress(render_download_progress("下载 EasyTier 内核", 0, total));
+                loop {
+                    match futures_util::StreamExt::next(&mut stream).await {
+                        Some(Ok(chunk)) => {
+                            received += chunk.len() as u64;
+                            buffer.extend_from_slice(&chunk);
+                            if last_report.elapsed() >= Duration::from_millis(150) {
+                                state.log_progress(render_download_progress(
+                                    "下载 EasyTier 内核",
+                                    received,
+                                    total,
+                                ));
+                                last_report = std::time::Instant::now();
+                            }
+                        }
+                        Some(Err(e)) => {
+                            stream_error = Some(e.to_string());
+                            break;
+                        }
+                        None => break,
+                    }
                 }
+                state.end_progress();
+                if let Some(err) = stream_error {
+                    last = err;
+                    continue;
+                }
+                if buffer.len() > 1024 * 1024 {
+                    state.log(format!(
+                        "EasyTier 内核下载完成（{:.1} MB）",
+                        buffer.len() as f64 / 1048576.0
+                    ));
+                    return Ok(buffer);
+                }
+                last = format!("文件过小: {} 字节", buffer.len());
             }
             Ok(response) => last = format!("HTTP {}", response.status()),
             Err(e) => last = e.to_string(),
         }
+        state.end_progress();
     }
     Err(format!("下载 EasyTier 失败: {}", last))
 }
@@ -163,8 +223,11 @@ async fn ensure_core(state: &NetplayState) -> Result<PathBuf, String> {
         .user_agent("ZestToYou/1.0")
         .build()
         .map_err(|e| e.to_string())?;
+    state.log("正在检查 EasyTier 内核，首次使用需要联网下载（约 10 MB）…");
     let url = resolve_zip_url(&client).await;
+    state.log(format!("已确定 EasyTier 下载地址：{}", url));
     let bytes = download_zip(state, &client, &url).await?;
+    state.log("正在解压 EasyTier 内核…");
     extract_core(&bytes, &dir)?;
     if !exe.exists() {
         return Err("EasyTier 下载完成但未找到 easytier-core.exe".into());

@@ -123,6 +123,7 @@
 .pi.pi-wifi::before{content:'';display:inline-block;width:1em;height:1em;background-color:currentColor;-webkit-mask:url('/axolotl-icons/signal.svg') center/contain no-repeat;mask:url('/axolotl-icons/signal.svg') center/contain no-repeat;vertical-align:-.125em}
 .pi.pi-window-maximize::before{content:'';display:inline-block;width:1em;height:1em;background-color:currentColor;-webkit-mask:url('/axolotl-icons/maximize.svg') center/contain no-repeat;mask:url('/axolotl-icons/maximize.svg') center/contain no-repeat;vertical-align:-.125em}
 .pi.pi-window-minimize::before{content:'';display:inline-block;width:1em;height:1em;background-color:currentColor;-webkit-mask:url('/axolotl-icons/minimize.svg') center/contain no-repeat;mask:url('/axolotl-icons/minimize.svg') center/contain no-repeat;vertical-align:-.125em}
+.pi.pi-window-restore::before{content:'';display:inline-block;width:1em;height:1em;background-color:currentColor;-webkit-mask:url('/axolotl-icons/restore.svg') center/contain no-repeat;mask:url('/axolotl-icons/restore.svg') center/contain no-repeat;vertical-align:-.125em}
 .pi.pi-wrench::before{content:'';display:inline-block;width:1em;height:1em;background-color:currentColor;-webkit-mask:url('/axolotl-icons/wrench.svg') center/contain no-repeat;mask:url('/axolotl-icons/wrench.svg') center/contain no-repeat;vertical-align:-.125em}
 
 /* PrimeVue 组件内部使用的补充图标 */

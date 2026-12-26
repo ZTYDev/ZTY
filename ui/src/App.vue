@@ -49,6 +49,8 @@
       <OnboardingHost v-if="showOnboarding" @finish="handleOnboardingFinish" />
     </template>
 
+    <WindowResizeHandles />
+
     <!-- 背景音乐悬浮控制条: 开启后跨页面持续播放, 可拖动, 仅手动关闭 -->
     <div
       v-if="musicEnabled && musicCurrentTrack"
@@ -221,6 +223,7 @@ import { useModStore } from '@/stores/mod'
 import { useSystemStore } from '@/stores/system'
 import { initDatabase, initProcessManager, getDataDir, createTestData, syncLocalMods } from '@/api'
 import SakuraParticles from '@/components/SakuraParticles.vue'
+import WindowResizeHandles from '@/components/WindowResizeHandles.vue'
 import OnboardingHost from '@/onboarding/OnboardingHost.vue'
 import { useOnboarding } from '@/utils/onboarding'
 import { useDiyEffects } from '@/composables/useDiyEffects'

@@ -194,15 +194,14 @@ fn build_launch_environment(
     min_memory_mb: Option<u32>,
     max_memory_mb: Option<u32>,
     custom_jvm_args: &[String],
+    java_major: u32,
 ) -> (u32, u32, Vec<String>) {
     let auto_config = crate::commands::system::get_auto_memory_config();
 
-    let final_min_mem = min_memory_mb.unwrap_or(auto_config.min_memory_mb);
+    let final_min_mem = min_memory_mb.unwrap_or(0);
     let final_max_mem = max_memory_mb.unwrap_or(auto_config.max_memory_mb);
 
-    // 防御性修正: 逐版本配置可能被写成 min > max, 直接拒绝启动不如就地互换.
-    // 交换后行为可预期, 也不会让用户因为一次填错而完全无法进游戏.
-    let (final_min_mem, final_max_mem) = if final_min_mem > final_max_mem {
+    let (final_min_mem, final_max_mem) = if final_min_mem > 0 && final_min_mem > final_max_mem {
         warn!(
             "内存配置 min({}MB) 大于 max({}MB), 已自动互换",
             final_min_mem, final_max_mem
@@ -212,7 +211,6 @@ fn build_launch_environment(
         (final_min_mem, final_max_mem)
     };
 
-    // 合并用户 JVM args 与推荐 args（去重，保留用户优先级）
     let mut all_jvm_args = custom_jvm_args.to_vec();
     for arg in auto_config.recommended_jvm_args.iter() {
         if !all_jvm_args
@@ -223,7 +221,26 @@ fn build_launch_environment(
         }
     }
 
-    // 老显卡 / 小显存：启用软件 OpenGL
+    let user_sets_gc = custom_jvm_args.iter().any(|arg| {
+        let trimmed = arg.trim();
+        (trimmed.starts_with("-XX:+Use") || trimmed.starts_with("-XX:-Use"))
+            && trimmed.contains("GC")
+    });
+    if user_sets_gc {
+        info!("[AutoConfig] 用户已自定义 GC 参数, 跳过自动 GC 配置");
+    } else {
+        for arg in crate::commands::system::gc_jvm_args(java_major) {
+            if !all_jvm_args.iter().any(|existing| existing.trim() == arg) {
+                all_jvm_args.push(arg);
+            }
+        }
+        info!(
+            "[AutoConfig] 按 Java {} 选择 GC 参数: {}",
+            java_major,
+            if java_major >= 21 { "ZGC" } else { "G1GC" }
+        );
+    }
+
     if auto_config.use_software_opengl {
         let gl_arg = "-Dorg.lwjgl.opengl.Display.allowSoftwareOpenGL=true".to_string();
         if !all_jvm_args
@@ -238,8 +255,13 @@ fn build_launch_environment(
     }
 
     info!(
-        "[AutoConfig] 自动分配内存: min={}MB, max={}MB (系统检测)",
-        final_min_mem, final_max_mem
+        "[AutoConfig] 自动分配内存: min={}, max={}MB (系统检测)",
+        if final_min_mem > 0 {
+            format!("{}MB", final_min_mem)
+        } else {
+            "未限制".to_string()
+        },
+        final_max_mem
     );
 
     (final_min_mem, final_max_mem, all_jvm_args)
@@ -595,10 +617,12 @@ pub async fn launch_game_with_progress(
     );
 
     // 共享环境构建（消除重复代码）
+    let required_java = GameLauncher::get_recommended_java_version(&version_id);
     let (final_min_mem, final_max_mem, all_jvm_args) = build_launch_environment(
         min_memory_mb.or(overrides.min_memory),
         max_memory_mb.or(overrides.max_memory),
         &custom_jvm_args,
+        required_java,
     );
 
     // 注册取消标志，供 cancel_game_launch 命令触发
@@ -615,9 +639,6 @@ pub async fn launch_game_with_progress(
     let cancel_flag_for_result = cancel_flag.clone();
     // 注入取消标志到 launcher
     launcher.set_cancel_flag(cancel_flag).await;
-
-    // 计算所需 Java 版本
-    let required_java = GameLauncher::get_recommended_java_version(&version_id);
 
     // 读取该版本的隔离设置 (数据库记录不存在时按未隔离处理)
     let isolated = {
@@ -705,6 +726,18 @@ pub async fn launch_game_with_progress(
 
     match &result {
         Ok(r) => {
+            if was_cancelled {
+                if let Some(pid) = r.pid {
+                    crate::managers::game_launcher::terminate_game_process(pid);
+                    info!("用户取消启动, 已终止已拉起的游戏进程 PID={}", pid);
+                }
+                return Ok(LaunchOutcome {
+                    needs_java_choice: false,
+                    required_java: None,
+                    result: None,
+                    error: Some("启动已取消".to_string()),
+                });
+            }
             info!(
                 "游戏启动成功: PID={:?}, Java={}, 日志={}",
                 r.pid, r.java_path, r.log_file
@@ -811,10 +844,12 @@ pub async fn launch_game_with_java_choice(
     let height = height.or(overrides.height);
     let fullscreen = overrides.fullscreen.unwrap_or(fullscreen);
 
+    let required_java_for_gc = GameLauncher::get_recommended_java_version(&version_id);
     let (final_min_mem, final_max_mem, all_jvm_args) = build_launch_environment(
         min_memory_mb.or(overrides.min_memory),
         max_memory_mb.or(overrides.max_memory),
         &custom_jvm_args,
+        required_java_for_gc,
     );
 
     // 注册取消标志，供 cancel_game_launch 命令触发
@@ -926,6 +961,18 @@ pub async fn launch_game_with_java_choice(
 
     match &result {
         Ok(r) => {
+            if was_cancelled {
+                if let Some(pid) = r.pid {
+                    crate::managers::game_launcher::terminate_game_process(pid);
+                    info!("用户取消启动, 已终止已拉起的游戏进程 PID={}", pid);
+                }
+                return Ok(LaunchOutcome {
+                    needs_java_choice: false,
+                    required_java: None,
+                    result: None,
+                    error: Some("启动已取消".to_string()),
+                });
+            }
             info!("游戏启动成功: PID={:?}", r.pid);
             // 真实记录本次游玩: 启动即刷新 last_played, 退出时累计 play_time
             if let Some(pid) = r.pid {

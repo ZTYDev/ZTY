@@ -60,3 +60,6 @@ Desktop.ini
 /simple-test.html
 /index.html
 /vite.config.ts
+
+#工具
+/upx-5.3.1-win64

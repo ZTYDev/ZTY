@@ -374,6 +374,7 @@ let statusTimer: ReturnType<typeof setInterval> | null = null
 let serverTimer: ReturnType<typeof setInterval> | null = null
 let frpTimer: ReturnType<typeof setInterval> | null = null
 let unlistenLog: (() => void) | null = null
+let unlistenLogReplace: (() => void) | null = null
 let pageVisible = true
 
 async function createRoom() {
@@ -543,6 +544,21 @@ onMounted(async () => {
         if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
       })
     })
+    unlistenLogReplace = await listen<{ seq: number; line: string }>(
+      'netplay_log_replace',
+      (event) => {
+        const payload = event.payload
+        if (!payload?.line) return
+        const prefix = `[${String(payload.seq).padStart(6, '0')}] `
+        const lines = netplayStore.logs.lines
+        const index = lines.findIndex((existing) => existing.startsWith(prefix))
+        if (index >= 0) lines[index] = payload.line
+        else lines.push(payload.line)
+        void nextTick(() => {
+          if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
+        })
+      }
+    )
   } catch (e) {
     console.debug('注册联机日志监听失败:', e)
   }
@@ -556,6 +572,10 @@ onUnmounted(() => {
   if (unlistenLog) {
     unlistenLog()
     unlistenLog = null
+  }
+  if (unlistenLogReplace) {
+    unlistenLogReplace()
+    unlistenLogReplace = null
   }
   document.removeEventListener('visibilitychange', handleVisibility)
 })
@@ -932,18 +952,19 @@ onUnmounted(() => {
   max-height: 200px;
   overflow-y: auto;
   padding: 10px 12px;
-  background: #0b1020;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border);
   border-radius: var(--ctl-radius);
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.7;
 }
 .log-line {
-  color: #cbd5e1;
+  color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-all;
 }
-.log-empty { color: #7c8798; }
+.log-empty { color: var(--text-muted); }
 
 .ip-list { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ip-list .label { font-size: 12px; color: var(--text-secondary); }

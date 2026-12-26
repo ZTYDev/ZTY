@@ -838,35 +838,43 @@ pub fn get_auto_memory_config() -> AutoMemoryConfig {
     };
     let use_software_opengl = check_gpu_needs_software_opengl(&gpus);
 
-    // 额外推荐的 JVM 参数
     let mut recommended_jvm_args: Vec<String> = Vec::new();
-
-    recommended_jvm_args.push("-XX:+UseG1GC".to_string());
     recommended_jvm_args.push("-XX:+ParallelRefProcEnabled".to_string());
-    recommended_jvm_args.push("-XX:MaxGCPauseMillis=200".to_string());
-    recommended_jvm_args.push("-XX:+UnlockExperimentalVMOptions".to_string());
     recommended_jvm_args.push("-XX:+DisableExplicitGC".to_string());
-    recommended_jvm_args.push("-XX:+AlwaysPreTouch".to_string());
-
-    // 根据内存大小调整 G1 GC 区域大小
-    if total_gb >= 16.0 {
-        recommended_jvm_args.push("-XX:G1NewSizePercent=20".to_string());
-        recommended_jvm_args.push("-XX:G1ReservePercent=20".to_string());
-        recommended_jvm_args.push("-XX:G1HeapRegionSize=32M".to_string());
-    } else if total_gb >= 8.0 {
-        recommended_jvm_args.push("-XX:G1NewSizePercent=20".to_string());
-        recommended_jvm_args.push("-XX:G1ReservePercent=20".to_string());
-        recommended_jvm_args.push("-XX:G1HeapRegionSize=16M".to_string());
-    } else {
-        recommended_jvm_args.push("-XX:G1NewSizePercent=30".to_string());
-        recommended_jvm_args.push("-XX:G1ReservePercent=20".to_string());
-    }
+    recommended_jvm_args.push("-XX:+PerfDisableSharedMem".to_string());
 
     AutoMemoryConfig {
         min_memory_mb: min_mem,
         max_memory_mb: max_mem,
         recommended_jvm_args,
         use_software_opengl,
+    }
+}
+
+pub fn gc_jvm_args(java_major: u32) -> Vec<String> {
+    if java_major >= 21 {
+        let mut args = vec![
+            "-XX:+UnlockExperimentalVMOptions".to_string(),
+            "-XX:+UseZGC".to_string(),
+        ];
+        if java_major == 21 || java_major == 22 {
+            args.push("-XX:+ZGenerational".to_string());
+        }
+        if java_major >= 24 {
+            args.push("-XX:+UseCompactObjectHeaders".to_string());
+        }
+        args
+    } else {
+        vec![
+            "-XX:+UnlockExperimentalVMOptions".to_string(),
+            "-XX:+UseG1GC".to_string(),
+            "-XX:G1NewSizePercent=20".to_string(),
+            "-XX:G1ReservePercent=20".to_string(),
+            "-XX:G1HeapRegionSize=32M".to_string(),
+            "-XX:MaxGCPauseMillis=50".to_string(),
+            "-XX:MinHeapFreeRatio=25".to_string(),
+            "-XX:MaxHeapFreeRatio=40".to_string(),
+        ]
     }
 }
 

@@ -101,6 +101,7 @@ pub struct NetplayState {
     pub shutdown_tx: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     pub logs: Arc<Mutex<VecDeque<String>>>,
     pub log_seq: Arc<AtomicU64>,
+    pub progress_seq: Arc<Mutex<Option<u64>>>,
     pub app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
     pub ws_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     pub ws_shutdown: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
@@ -120,6 +121,7 @@ impl NetplayState {
             shutdown_tx: Arc::new(Mutex::new(None)),
             logs: Arc::new(Mutex::new(VecDeque::new())),
             log_seq: Arc::new(AtomicU64::new(0)),
+            progress_seq: Arc::new(Mutex::new(None)),
             app_handle: Arc::new(Mutex::new(None)),
             ws_handle: Arc::new(Mutex::new(None)),
             ws_shutdown: Arc::new(Mutex::new(None)),
@@ -137,6 +139,7 @@ impl NetplayState {
     }
 
     pub fn log(&self, msg: impl AsRef<str>) {
+        *self.progress_seq.lock() = None;
         let seq = self.log_seq.fetch_add(1, Ordering::Relaxed);
         let line = format!("[{:06}] {}", seq, msg.as_ref());
         {
@@ -151,6 +154,56 @@ impl NetplayState {
             let _ = handle.emit("netplay_log", serde_json::json!({ "seq": seq, "line": line }));
         }
         tracing::info!("netplay: {}", msg.as_ref());
+    }
+
+    pub fn log_progress(&self, msg: impl AsRef<str>) {
+        let text = msg.as_ref();
+        let slot = *self.progress_seq.lock();
+        match slot {
+            Some(seq) => {
+                let prefix = format!("[{:06}] ", seq);
+                let line = format!("{}{}", prefix, text);
+                {
+                    let mut logs = self.logs.lock();
+                    match logs.iter().position(|l| l.starts_with(&prefix)) {
+                        Some(index) => logs[index] = line.clone(),
+                        None => logs.push_back(line.clone()),
+                    }
+                }
+                if let Some(handle) = self.app_handle.lock().as_ref() {
+                    use tauri::Emitter;
+                    let _ = handle.emit(
+                        "netplay_log_replace",
+                        serde_json::json!({ "seq": seq, "line": line }),
+                    );
+                }
+                tracing::debug!("netplay: {}", text);
+            }
+            None => {
+                let seq = self.log_seq.fetch_add(1, Ordering::Relaxed);
+                let line = format!("[{:06}] {}", seq, text);
+                {
+                    let mut logs = self.logs.lock();
+                    logs.push_back(line.clone());
+                    while logs.len() > 300 {
+                        logs.pop_front();
+                    }
+                }
+                *self.progress_seq.lock() = Some(seq);
+                if let Some(handle) = self.app_handle.lock().as_ref() {
+                    use tauri::Emitter;
+                    let _ = handle.emit(
+                        "netplay_log",
+                        serde_json::json!({ "seq": seq, "line": line }),
+                    );
+                }
+                tracing::info!("netplay: {}", text);
+            }
+        }
+    }
+
+    pub fn end_progress(&self) {
+        *self.progress_seq.lock() = None;
     }
 
     pub fn set_phase(&self, phase: LinkPhase) {
@@ -181,6 +234,7 @@ impl NetplayState {
     }
 
     pub fn stop_all(&self) {
+        self.end_progress();
         if let Some(tx) = self.shutdown_tx.lock().take() {
             let _ = tx.send(true);
         }

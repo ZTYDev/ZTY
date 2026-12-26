@@ -251,7 +251,7 @@ onUnmounted(() => {
           <i class="pi pi-minus"></i>
         </button>
         <button class="window-btn" :title="isMaximized ? '还原' : '最大化'" @click="toggleMaximize">
-          <i :class="isMaximized ? 'pi pi-window-minimize' : 'pi pi-window-maximize'"></i>
+          <i :class="isMaximized ? 'pi pi-window-restore' : 'pi pi-window-maximize'"></i>
         </button>
         <button class="window-btn close" title="关闭" @click="closeWindow">
           <i class="pi pi-times"></i>

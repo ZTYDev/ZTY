@@ -1845,12 +1845,15 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-/* 设置分组: 标题 + 分隔线, 不做卡片套卡片 */
+/* 设置分组: 每个分组是一张独立卡片, 有完整边框与圆角 */
 .settings-card {
   display: flex;
   flex-direction: column;
   margin-top: 12px;
-  border-top: 1px solid var(--border);
+  padding: 4px 16px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  background: var(--bg-primary);
 }
 
 .settings-card-mt { margin-top: 24px; }

@@ -64,7 +64,7 @@
               <i class="pi pi-minus"></i>
             </button>
             <button class="window-btn maximize" @click="toggleMaximize" title="最大化">
-              <i :class="isMaximized ? 'pi pi-window-minimize' : 'pi pi-window-maximize'"></i>
+              <i :class="isMaximized ? 'pi pi-window-restore' : 'pi pi-window-maximize'"></i>
             </button>
             <button class="window-btn close" @click="closeWindow" title="关闭">
               <i class="pi pi-times"></i>

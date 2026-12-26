@@ -317,7 +317,10 @@ onMounted(async () => {
 .settings-card {
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--surface-4);
+  padding: 4px 16px 8px;
+  border: 1px solid var(--surface-4);
+  border-radius: var(--card-radius);
+  background: var(--bg-primary);
 }
 
 .setting-item {

@@ -2039,7 +2039,10 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   margin-top: 12px;
-  border-top: 1px solid var(--border);
+  padding: 4px 16px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  background: var(--bg-primary);
 }
 
 .settings-card-mt { margin-top: 24px; }
