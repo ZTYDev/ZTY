@@ -380,6 +380,13 @@
               </button>
             </div>
 
+            <p v-if="netplay.isHost && !netplay.gamePortReady" class="pcl-np-hint">
+              游戏端口 {{ netplay.status?.minecraft_port || netplay.minecraftPort }} 尚未监听，请先在游戏中对局域网开放。
+            </p>
+            <p v-else-if="netplay.isGuest && netplay.isActive" class="pcl-np-hint">
+              请在 Minecraft 中连接 127.0.0.1:{{ netplay.status?.local_tunnel_port || netplay.localPort || 25566 }}
+            </p>
+
             <p v-if="netplay.error || npMessage" class="pcl-np-error">
               {{ netplay.error || npMessage }}
             </p>
@@ -842,7 +849,7 @@ async function createNetplayRoom() {
   netplay.minecraftPort = port
   const result = await netplay.createRoom()
   if (result.success) {
-    npMessage.value = `房间已创建，房间码 ${result.room_code}`
+    npMessage.value = result.message || `房间已创建，房间码 ${result.room_code}`
   } else if (result.message) {
     npMessage.value = result.message
   }

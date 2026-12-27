@@ -3,8 +3,8 @@ use tauri::State;
 use tokio::sync::watch;
 
 use crate::managers::netplay::{
-    easytier, generate_room_code, get_local_addrs, mclink, webrtc_link, ws_signal, LinkMode,
-    NetplayState, DEFAULT_WS_PORT,
+    easytier, game_port, generate_room_code, get_local_addrs, mclink, webrtc_link, ws_signal,
+    LinkMode, LinkRole, LinkSession, NetplayState, DEFAULT_WS_PORT,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,6 +19,7 @@ pub struct NetplayStatus {
     pub mode: Option<String>,
     pub relay: bool,
     pub peer_addr: Option<String>,
+    pub game_port_ready: bool,
     pub server_running: bool,
     pub server_port: u16,
     pub server_rooms: u64,
@@ -69,24 +70,57 @@ fn start_shutdown(state: &NetplayState) -> watch::Receiver<bool> {
     rx
 }
 
+async fn refresh_host_game_port(
+    state: &NetplayState,
+    session: &LinkSession,
+) -> Option<game_port::GamePortStatus> {
+    if session.role != LinkRole::Host {
+        return None;
+    }
+    let target = {
+        let mut guard = state.game_target.lock();
+        guard
+            .get_or_insert_with(|| game_port::GameTarget::new(session.minecraft_port))
+            .clone()
+    };
+    let status = target.resolve_cached().await;
+    state
+        .game_port_ready
+        .store(status.listening, std::sync::atomic::Ordering::Relaxed);
+    Some(status)
+}
+
 #[tauri::command]
-pub fn netplay_get_status(state: State<'_, NetplayState>) -> NetplayStatus {
+pub async fn netplay_get_status(state: State<'_, NetplayState>) -> Result<NetplayStatus, String> {
+    let state = state.inner().clone();
     let session = state.session.lock().clone();
+    let host_game_status = match session.as_ref() {
+        Some(current) => refresh_host_game_port(&state, current).await,
+        None => None,
+    };
+    let resolved_game_port = host_game_status.map(|status| status.port);
     let server_running = state.ws_handle.lock().is_some() || state.ws_tls_handle.lock().is_some();
     let server_port = *state.ws_port.lock();
     let server_rooms = state.ws_rooms.load(std::sync::atomic::Ordering::Relaxed);
-    match session {
+    let status = match session {
         Some(s) => NetplayStatus {
             active: true,
             role: Some(s.role.as_str().to_string()),
             phase: Some(s.phase.as_str()),
             room_code: Some(s.room_code),
             local_tunnel_port: Some(s.local_tunnel_port),
-            minecraft_port: Some(s.minecraft_port),
+            minecraft_port: Some(
+                if s.role == LinkRole::Host {
+                    resolved_game_port.unwrap_or(s.minecraft_port)
+                } else {
+                    s.minecraft_port
+                },
+            ),
             peer_name: None,
             mode: Some(s.mode.as_str().to_string()),
             relay: s.relay,
             peer_addr: s.peer_addr,
+            game_port_ready: state.game_port_ready.load(std::sync::atomic::Ordering::Relaxed),
             server_running,
             server_port,
             server_rooms,
@@ -102,11 +136,13 @@ pub fn netplay_get_status(state: State<'_, NetplayState>) -> NetplayStatus {
             mode: None,
             relay: false,
             peer_addr: None,
+            game_port_ready: false,
             server_running,
             server_port,
             server_rooms,
         },
-    }
+    };
+    Ok(status)
 }
 
 #[tauri::command]
@@ -139,6 +175,7 @@ pub async fn netplay_create_room(
     let link_mode = LinkMode::parse(&mode);
     let room_code = generate_room_code();
     let shutdown = start_shutdown(&state);
+    *state.game_target.lock() = Some(game_port::GameTarget::new(minecraft_port));
     let inner = state.inner().clone();
 
     match link_mode {
@@ -182,10 +219,30 @@ pub async fn netplay_create_room(
         }
     }
 
-    let listen_port = if link_mode == LinkMode::Easytier {
-        easytier::EASYTIER_GAME_PORT
+    let session = state.session.lock().clone();
+    let game_status = match session.as_ref() {
+        Some(current) => refresh_host_game_port(&state, current).await,
+        None => None,
+    };
+    let (listen_port, message) = if link_mode == LinkMode::Easytier {
+        (
+            easytier::EASYTIER_GAME_PORT,
+            format!("房间 {} 创建成功", room_code),
+        )
     } else {
-        minecraft_port
+        let status = game_status.unwrap_or(game_port::GamePortStatus {
+            port: minecraft_port,
+            listening: false,
+        });
+        let message = if status.listening {
+            format!("房间 {} 已创建，游戏端口 {} 已就绪", room_code, status.port)
+        } else {
+            format!(
+                "房间 {} 已创建，但游戏端口 {} 尚未监听；请先在游戏中对局域网开放，或填写正确的服务器端口",
+                room_code, status.port
+            )
+        };
+        (status.port, message)
     };
 
     Ok(CreateRoomResult {
@@ -195,7 +252,7 @@ pub async fn netplay_create_room(
         signal_port: DEFAULT_WS_PORT,
         link_mode: link_mode.as_str().to_string(),
         signal_server: signal_server.filter(|s| !s.trim().is_empty()),
-        message: format!("房间 {} 创建成功", room_code),
+        message,
     })
 }
 

@@ -14,6 +14,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::bridge::Stream;
 use super::framing::{self, PKT_CLOSE, PKT_DATA, PKT_OPEN, PKT_PUNCH};
+use super::game_port::GameTarget;
 use super::mqtt::MqttClient;
 use super::stun;
 use super::{
@@ -58,7 +59,7 @@ pub struct MclinkTunnel {
     cid: String,
     topic: String,
     peer_name: String,
-    mc_port: u16,
+    game_target: GameTarget,
     my_ext: Option<String>,
     mqtt: MqttClient,
     mqtt_rx: Mutex<Option<MqttRx>>,
@@ -278,7 +279,17 @@ impl MclinkTunnel {
             return;
         };
         let from = value.get("from").and_then(|v| v.as_str()).unwrap_or("");
-        let route = self.route_by_cid(from);
+        let route = self.route_by_cid(from).or_else(|| {
+            if self.role == LinkRole::Host && !from.is_empty() {
+                let route = Arc::new(PeerRoute::new(None, from.to_string()));
+                self.routes_by_cid
+                    .lock()
+                    .insert(from.to_string(), route.clone());
+                Some(route)
+            } else {
+                None
+            }
+        });
         self.handle_frame(kind, sid, payload.to_vec(), route).await;
     }
 
@@ -298,15 +309,23 @@ impl MclinkTunnel {
                 }
             }
             PKT_DATA => {
-                if let Some(entry) = self.streams.lock().get(&sid) {
+                if self.role == LinkRole::Host {
+                    let stream = {
+                        let mut streams = self.streams.lock();
+                        let entry = streams.entry(sid).or_insert_with(|| StreamEntry {
+                            stream: Stream::new(),
+                        });
+                        let stream = entry.stream.clone();
+                        stream.write(payload);
+                        stream
+                    };
+                    if !stream.is_attached() {
+                        if let Some(route) = route {
+                            self.host_open(sid, route).await;
+                        }
+                    }
+                } else if let Some(entry) = self.streams.lock().get(&sid) {
                     entry.stream.write(payload);
-                } else if self.role == LinkRole::Host {
-                    let stream = Stream::new();
-                    stream.write(payload);
-                    self.streams.lock().insert(
-                        sid,
-                        StreamEntry { stream },
-                    );
                 }
             }
             PKT_CLOSE => {
@@ -325,21 +344,38 @@ impl MclinkTunnel {
     async fn host_open(self: &Arc<Self>, sid: u16, route: Arc<PeerRoute>) {
         let stream = {
             let mut streams = self.streams.lock();
-            streams
-                .entry(sid)
-                .or_insert_with(|| StreamEntry {
-                    stream: Stream::new(),
-                })
-                .stream
-                .clone()
+            let entry = streams.entry(sid).or_insert_with(|| StreamEntry {
+                stream: Stream::new(),
+            });
+            if entry.stream.is_attached() || !entry.stream.begin_connect() {
+                return;
+            }
+            entry.stream.clone()
         };
-        match TcpStream::connect(("127.0.0.1", self.mc_port)).await {
+        let target = self.game_target.resolve().await;
+        if !target.listening {
+            let message = format!(
+                "本机游戏端口 {} 未监听，请先在游戏中对局域网开放，或填写正确的专用服务器端口",
+                target.port
+            );
+            self.state.log(message.clone());
+            self.streams.lock().remove(&sid);
+            self.send_frame(
+                PKT_CLOSE,
+                sid,
+                message.as_bytes(),
+                Some(route),
+            )
+            .await;
+            return;
+        }
+        match TcpStream::connect(("127.0.0.1", target.port)).await {
             Ok(connection) => {
                 let (mut reader, writer) = connection.into_split();
                 stream.attach(writer);
                 self.state.log(format!(
                     "玩家流 {} 已接入本机游戏端口 {}",
-                    sid, self.mc_port
+                    sid, target.port
                 ));
                 let tunnel = self.clone();
                 tokio::spawn(async move {
@@ -361,7 +397,7 @@ impl MclinkTunnel {
             Err(e) => {
                 self.streams.lock().remove(&sid);
                 self.state
-                    .log(format!("接入本机游戏端口 {} 失败：{}", self.mc_port, e));
+                    .log(format!("接入本机游戏端口 {} 失败：{}", target.port, e));
                 let message = format!("连接游戏端口失败: {}", e);
                 self.send_frame(PKT_CLOSE, sid, message.as_bytes(), Some(route))
                     .await;
@@ -374,10 +410,10 @@ impl MclinkTunnel {
             return;
         };
         let from = value.get("from").and_then(|v| v.as_str()).unwrap_or("");
+        let kind = value.get("t").and_then(|v| v.as_str()).unwrap_or("");
         if from == self.cid {
             return;
         }
-        let kind = value.get("t").and_then(|v| v.as_str()).unwrap_or("");
         if topic == self.own_topic() {
             if kind == "r" {
                 self.on_frame_from_relay(&value).await;
@@ -508,6 +544,16 @@ impl MclinkTunnel {
             },
         );
         self.send_frame(PKT_OPEN, sid, b"t", None).await;
+        let opener = self.clone();
+        tokio::spawn(async move {
+            for _ in 0..12 {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if !opener.streams.lock().contains_key(&sid) {
+                    break;
+                }
+                opener.send_frame(PKT_OPEN, sid, b"t", None).await;
+            }
+        });
         self.state
             .log(format!("新连接（流 {}），已请求房主接入游戏", sid));
         let mut buf = vec![0u8; 65536];
@@ -546,6 +592,25 @@ impl MclinkTunnel {
 
     async fn receive_loop(self: Arc<Self>, mut rx: MqttRx) {
         let mut shutdown = self.shutdown.clone();
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        return;
+                    }
+                }
+                message = rx.recv() => {
+                    match message {
+                        Some((topic, payload)) => self.on_mqtt(&topic, &payload).await,
+                        None => return,
+                    }
+                }
+            }
+        }
+    }
+
+    async fn udp_loop(self: Arc<Self>) {
+        let mut shutdown = self.shutdown.clone();
         let mut buf = vec![0u8; 65536];
         loop {
             tokio::select! {
@@ -560,13 +625,10 @@ impl MclinkTunnel {
                             let data = buf[..n].to_vec();
                             self.on_datagram(&data, addr).await;
                         }
+                        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
                         Err(_) => return,
-                    }
-                }
-                message = rx.recv() => {
-                    match message {
-                        Some((topic, payload)) => self.on_mqtt(&topic, &payload).await,
-                        None => return,
                     }
                 }
             }
@@ -580,6 +642,8 @@ impl MclinkTunnel {
                 tunnel.receive_loop(rx).await;
             }));
         }
+        let tunnel = self.clone();
+        self.state.add_handle(tokio::spawn(async move { tunnel.udp_loop().await }));
         let tunnel = self.clone();
         self.state
             .add_handle(tokio::spawn(async move { tunnel.punch_loop().await }));
@@ -757,7 +821,7 @@ pub async fn start_host(
         cid,
         topic,
         peer_name,
-        mc_port,
+        game_target: GameTarget::new(mc_port),
         my_ext,
         mqtt,
         mqtt_rx: Mutex::new(Some(rx)),
@@ -843,7 +907,7 @@ pub async fn start_guest(
         cid,
         topic,
         peer_name,
-        mc_port: 0,
+        game_target: GameTarget::new(0),
         my_ext,
         mqtt,
         mqtt_rx: Mutex::new(Some(rx)),

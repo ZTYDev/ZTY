@@ -28,6 +28,8 @@ export const useFrpNetplayStore = defineStore('netplayFrp', () => {
   const active = computed(() => info.value?.active ?? false)
   const role = computed(() => info.value?.role ?? '')
   const localPort = computed(() => info.value?.local_port ?? 0)
+  const statusMessage = computed(() => info.value?.message ?? '')
+  const gamePortReady = computed(() => info.value?.game_port_ready ?? false)
 
   let unlisten: (() => void) | null = null
   let initialized = false
@@ -154,7 +156,7 @@ export const useFrpNetplayStore = defineStore('netplayFrp', () => {
   return {
     info, logs, loading, error,
     serverAddr, serverPort, room, key, hostPort, guestLocalPort, serverList,
-    active, role, localPort,
+    active, role, localPort, statusMessage, gamePortReady,
     init, fetchStatus, fetchLogs, startHost, startGuest, stop, appendLog, loadServerPorts,
   }
 })

@@ -14,6 +14,7 @@ pub mod mod_metadata;
 pub mod mod_platform;
 pub mod netplay;
 pub mod process;
+pub mod radmin;
 pub mod version_download;
 pub mod account_store;
 pub mod account_session;

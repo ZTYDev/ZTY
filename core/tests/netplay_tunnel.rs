@@ -5,7 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
-use zest_to_you::managers::netplay::{mclink, webrtc_link, ws_signal, NetplayState};
+use zest_to_you::managers::netplay::{mclink, mqtt, webrtc_link, ws_signal, NetplayState};
 
 async fn spawn_echo(port: u16) -> tokio::task::JoinHandle<()> {
     let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
@@ -31,6 +31,15 @@ async fn spawn_echo(port: u16) -> tokio::task::JoinHandle<()> {
     })
 }
 
+async fn free_tcp_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("free port")
+        .local_addr()
+        .expect("local addr")
+        .port()
+}
+
 fn random_room() -> String {
     let mut rng = rand::thread_rng();
     (0..8)
@@ -40,27 +49,48 @@ fn random_room() -> String {
 
 async fn echo_roundtrip(port: u16) -> bool {
     let Ok(Ok(mut stream)) =
-        tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(("127.0.0.1", port))).await
+        tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(("127.0.0.1", port))).await
     else {
         return false;
     };
-    if tokio::time::timeout(Duration::from_secs(5), stream.write_all(b"ZTY-PING"))
+    if tokio::time::timeout(Duration::from_secs(3), stream.write_all(b"ZTY-PING"))
         .await
         .is_err()
     {
         return false;
     }
     let mut buf = [0u8; 16];
-    match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf)).await {
+    match tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await {
         Ok(Ok(n)) if n >= 8 => &buf[..n] == b"ZTY-PING",
         _ => false,
     }
 }
 
+#[tokio::test]
+async fn mqtt_publish_subscribe_roundtrip() {
+    let suffix = random_room().to_lowercase();
+    let topic = format!("zty-probe/{}", suffix);
+    let (subscriber, mut incoming) = mqtt::MqttClient::connect_public(&format!("sub-{}", suffix))
+        .await
+        .unwrap();
+    subscriber.subscribe(&topic);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (publisher, _publisher_rx) = mqtt::MqttClient::connect_public(&format!("pub-{}", suffix))
+        .await
+        .unwrap();
+    publisher.publish(&topic, b"hello");
+    let (received_topic, payload) = tokio::time::timeout(Duration::from_secs(15), incoming.recv())
+        .await
+        .expect("mqtt receive timeout")
+        .expect("mqtt channel closed");
+    assert_eq!(received_topic, topic);
+    assert_eq!(payload, b"hello");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mclink_end_to_end() {
-    let mc_port = 25791;
-    let local_port = 25792;
+    let mc_port = free_tcp_port().await;
+    let local_port = free_tcp_port().await;
     let _echo = spawn_echo(mc_port).await;
     let room = random_room();
     let host_state = NetplayState::new();
@@ -88,11 +118,45 @@ async fn mclink_end_to_end() {
     .expect("guest start");
 
     let mut connected = false;
-    for _ in 0..40 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(mut stream)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            TcpStream::connect(("127.0.0.1", local_port)),
+        )
+        .await
+        {
+            for _ in 0..10 {
+                if tokio::time::timeout(Duration::from_secs(1), stream.write_all(b"ZTY-PING"))
+                    .await
+                    .is_ok()
+                {
+                    let mut buf = [0u8; 16];
+                    if let Ok(Ok(n)) =
+                        tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buf)).await
+                    {
+                        if n >= 8 && &buf[..n] == b"ZTY-PING" {
+                            connected = true;
+                            break;
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            if connected {
+                break;
+            }
+        }
         tokio::time::sleep(Duration::from_millis(500)).await;
-        if echo_roundtrip(local_port).await {
-            connected = true;
-            break;
+    }
+    if !connected {
+        eprintln!("host logs:");
+        for line in host_state.logs.lock().iter() {
+            eprintln!("{}", line);
+        }
+        eprintln!("guest logs:");
+        for line in guest_state.logs.lock().iter() {
+            eprintln!("{}", line);
         }
     }
     assert!(connected, "MCLink 隧道未能转发数据");

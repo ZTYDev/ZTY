@@ -223,6 +223,11 @@ const router = createRouter({
           )
         },
         {
+          path: '/radmin',
+          name: 'radmin',
+          component: () => import('@/views/RadminView.vue')
+        },
+        {
           path: '/settings',
           name: 'settings',
           component: pageFor(

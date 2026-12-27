@@ -1,6 +1,7 @@
 pub mod bridge;
 pub mod easytier;
 pub mod framing;
+pub mod game_port;
 pub mod mclink;
 pub mod mqtt;
 pub mod stun;
@@ -9,7 +10,7 @@ pub mod ws_signal;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use parking_lot::Mutex;
 
@@ -101,6 +102,8 @@ pub struct NetplayState {
     pub shutdown_tx: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     pub logs: Arc<Mutex<VecDeque<String>>>,
     pub log_seq: Arc<AtomicU64>,
+    pub game_port_ready: Arc<AtomicBool>,
+    pub game_target: Arc<Mutex<Option<game_port::GameTarget>>>,
     pub progress_seq: Arc<Mutex<Option<u64>>>,
     pub app_handle: Arc<Mutex<Option<tauri::AppHandle>>>,
     pub ws_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
@@ -121,6 +124,8 @@ impl NetplayState {
             shutdown_tx: Arc::new(Mutex::new(None)),
             logs: Arc::new(Mutex::new(VecDeque::new())),
             log_seq: Arc::new(AtomicU64::new(0)),
+            game_port_ready: Arc::new(AtomicBool::new(false)),
+            game_target: Arc::new(Mutex::new(None)),
             progress_seq: Arc::new(Mutex::new(None)),
             app_handle: Arc::new(Mutex::new(None)),
             ws_handle: Arc::new(Mutex::new(None)),
@@ -223,14 +228,7 @@ impl NetplayState {
     }
 
     pub fn add_handle(&self, handle: tokio::task::JoinHandle<()>) {
-        let mut handles = self.handles.lock();
-        while handles.len() >= 32 {
-            if let Some(old) = handles.first() {
-                old.abort();
-            }
-            handles.remove(0);
-        }
-        handles.push(handle);
+        self.handles.lock().push(handle);
     }
 
     pub fn stop_all(&self) {
@@ -241,6 +239,8 @@ impl NetplayState {
         for handle in self.handles.lock().drain(..) {
             handle.abort();
         }
+        self.game_port_ready.store(false, Ordering::Relaxed);
+        *self.game_target.lock() = None;
         *self.session.lock() = None;
     }
 }

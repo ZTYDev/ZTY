@@ -167,7 +167,7 @@ const section = computed<SectionKey>(() => {
   const path = route.path
   if (path === '/') return 'launch'
   if (path.startsWith('/settings')) return 'settings'
-  if (path.startsWith('/multiplayer') || path.startsWith('/netplay')) return 'netplay'
+  if (path.startsWith('/multiplayer') || path.startsWith('/netplay') || path.startsWith('/radmin')) return 'netplay'
   if (
     path.startsWith('/versions') ||
     path.startsWith('/mods') ||
@@ -224,6 +224,7 @@ const netplayGroups: SubGroup[] = [
   {
     items: [
       { key: 'servers', label: '服务器列表', icon: 'pi pi-server', path: '/multiplayer' },
+      { key: 'radmin', label: 'Radmin 联机', icon: 'pi pi-wifi', path: '/radmin' },
       // 创建/加入房间、信令服务端都在百宝箱的联机工具里, 这里给一个直达入口,
       // 否则联机能力只能从「更多 → 百宝箱」翻出来, 等于没有入口。
       {

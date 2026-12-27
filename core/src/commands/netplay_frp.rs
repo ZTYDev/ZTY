@@ -1,3 +1,4 @@
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -5,6 +6,7 @@ use tauri::{AppHandle, State};
 use crate::managers::frp_client::{
     self, build_stcp_host_toml, build_stcp_visitor_toml, frp_instance_dir, FrpRuntime, FrpcKind,
 };
+use crate::managers::netplay::game_port;
 
 const NETPLAY_FRP_LOG_EVENT: &str = "netplay_frp_log";
 const WORK_DIR_NAME: &str = "netplay-frp";
@@ -18,11 +20,16 @@ pub struct FrpNetplayInfo {
     pub local_port: u16,
     pub server_addr: String,
     pub server_port: u16,
+    pub ready: bool,
+    pub game_port_ready: bool,
+    pub message: String,
 }
 
 pub struct FrpNetplayRuntime {
     pub runtime: FrpRuntime,
     pub info: FrpNetplayInfo,
+    pub game_target: game_port::GameTarget,
+    pub forwarder: Option<tokio::task::JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -45,6 +52,9 @@ fn inactive_info() -> FrpNetplayInfo {
         local_port: 0,
         server_addr: String::new(),
         server_port: 0,
+        ready: false,
+        game_port_ready: false,
+        message: String::new(),
     }
 }
 
@@ -151,6 +161,9 @@ async fn start_impl(
         let mut guard = state.inner.lock().await;
         if let Some(mut existing) = guard.take() {
             let _ = existing.runtime.child.start_kill();
+            if let Some(handle) = existing.forwarder {
+                handle.abort();
+            }
         }
     }
 
@@ -163,10 +176,19 @@ async fn start_impl(
     } else {
         key.trim().to_string()
     };
-    let local_port = if role == "guest" {
+    let mut local_port = if role == "guest" {
         frp_client::pick_free_port(port)
     } else {
         port
+    };
+
+    let (frp_local_port, forwarder) = if role == "host" {
+        let (forward_port, handle) = game_port::start_dynamic_forwarder(port)
+            .await
+            .map_err(|e| format!("创建游戏端口转发失败: {}", e))?;
+        (forward_port, Some(handle))
+    } else {
+        (local_port, None)
     };
 
     let config_text = if role == "host" {
@@ -174,7 +196,7 @@ async fn start_impl(
             server_addr.trim(),
             server_port,
             room.trim(),
-            port,
+            frp_local_port,
             &actual_key,
         )
     } else {
@@ -189,7 +211,7 @@ async fn start_impl(
     std::fs::write(work_dir.join("frpc.toml"), config_text)
         .map_err(|e| format!("写入联机配置失败: {}", e))?;
 
-    let runtime = frp_client::spawn_frpc(
+    let mut runtime = frp_client::spawn_frpc(
         app_handle,
         &exe,
         &["-c".to_string(), "frpc.toml".to_string()],
@@ -197,6 +219,85 @@ async fn start_impl(
         NETPLAY_FRP_LOG_EVENT,
         serde_json::json!({}),
     )?;
+
+    let success_markers: &[&str] = if role == "host" {
+        &["启动隧道成功", "start proxy success"]
+    } else {
+        &["启动访问端成功", "start visitor success"]
+    };
+    let mut startup_error = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if runtime
+            .child
+            .try_wait()
+            .map_err(|e| format!("检查 frpc 进程失败: {}", e))?
+            .is_some()
+        {
+            startup_error = Some("frpc 已退出".to_string());
+            break;
+        }
+        let ready = {
+            let logs = runtime.logs.lock();
+            if let Some(line) = logs.iter().rev().find(|line| is_frp_error(line)) {
+                startup_error = Some(clean_frp_error(line));
+                false
+            } else {
+                logs.iter()
+                    .any(|line| success_markers.iter().any(|marker| line.contains(marker)))
+            }
+        };
+        if startup_error.is_some() {
+            break;
+        }
+        if ready {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            startup_error = Some("等待 FRP 隧道注册超时".to_string());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    if let Some(error) = startup_error {
+        let logs = runtime.logs.lock();
+        let detail = logs
+            .iter()
+            .rev()
+            .find(|line| is_frp_error(line))
+            .map(|line| clean_frp_error(line))
+            .unwrap_or(error);
+        drop(logs);
+        let _ = runtime.child.start_kill();
+        if let Some(handle) = forwarder {
+            handle.abort();
+        }
+        return Err(format!("FRP 联机启动失败：{}", detail));
+    }
+
+    let target = game_port::GameTarget::new(port);
+    let game_status = if role == "host" {
+        target.resolve().await
+    } else {
+        game_port::GamePortStatus {
+            port: local_port,
+            listening: game_port::is_listening(local_port).await,
+        }
+    };
+    if role == "host" {
+        local_port = game_status.port;
+    }
+    let message = if role == "host" && !game_status.listening {
+        format!(
+            "隧道已连接，但 Minecraft 端口 {} 尚未监听；请先在游戏中对局域网开放，或填写正确的服务器端口",
+            game_status.port
+        )
+    } else if role == "host" {
+        format!("隧道已就绪，好友连接房间 {} 后即可进入游戏", room.trim())
+    } else {
+        format!("隧道已就绪，在 Minecraft 中连接 127.0.0.1:{}", local_port)
+    };
 
     let info = FrpNetplayInfo {
         active: true,
@@ -206,13 +307,41 @@ async fn start_impl(
         local_port,
         server_addr: server_addr.trim().to_string(),
         server_port,
+        ready: true,
+        game_port_ready: game_status.listening,
+        message,
     };
 
     *state.inner.lock().await = Some(FrpNetplayRuntime {
         runtime,
         info: info.clone(),
+        game_target: target,
+        forwarder,
     });
     Ok(info)
+}
+
+fn is_frp_error(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    line.contains("[E]")
+        || lower.contains("login to server failed")
+        || lower.contains("connect to server error")
+        || lower.contains("start proxy error")
+        || lower.contains("start visitor error")
+        || lower.contains("proxy already exists")
+        || lower.contains("authentication failed")
+        || line.contains("启动隧道失败")
+        || line.contains("启动访问端失败")
+}
+
+fn clean_frp_error(line: &str) -> String {
+    line.split("] ")
+        .last()
+        .unwrap_or(line)
+        .trim()
+        .chars()
+        .take(500)
+        .collect()
 }
 
 #[tauri::command]
@@ -224,10 +353,30 @@ pub async fn netplay_frp_status(
         return Ok(inactive_info());
     };
     match entry.runtime.child.try_wait() {
-        Ok(None) => Ok(entry.info.clone()),
+        Ok(None) => {
+            if entry.info.role == "host" {
+                let status = entry.game_target.resolve_cached().await;
+                entry.info.local_port = status.port;
+                entry.info.game_port_ready = status.listening;
+                entry.info.message = if status.listening {
+                    format!("隧道已就绪，当前游戏端口 {} 可连接", status.port)
+                } else {
+                    format!(
+                        "隧道已连接，但 Minecraft 端口 {} 尚未监听；请先在游戏中对局域网开放，或填写正确的服务器端口",
+                        status.port
+                    )
+                };
+            }
+            Ok(entry.info.clone())
+        }
         _ => {
             let mut info = entry.info.clone();
             info.active = false;
+            info.ready = false;
+            info.message = "frpc 已退出，联机中断".to_string();
+            if let Some(handle) = entry.forwarder.take() {
+                handle.abort();
+            }
             guard.take();
             Ok(info)
         }
@@ -252,6 +401,9 @@ pub async fn netplay_frp_stop(
     let mut guard = state.inner.lock().await;
     if let Some(mut entry) = guard.take() {
         let _ = entry.runtime.child.start_kill();
+        if let Some(handle) = entry.forwarder {
+            handle.abort();
+        }
     }
     Ok(true)
 }

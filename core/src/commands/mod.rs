@@ -31,6 +31,7 @@ pub mod offline_skin;
 pub mod optifine;
 pub mod overlay;
 pub mod process;
+pub mod radmin;
 pub mod screenshot;
 pub mod schematic_preview;
 pub mod seed_map;

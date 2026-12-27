@@ -101,6 +101,9 @@ export interface FrpNetplayInfo {
   local_port: number
   server_addr: string
   server_port: number
+  ready: boolean
+  game_port_ready: boolean
+  message: string
 }
 
 export interface FrpNetplayLogPayload {

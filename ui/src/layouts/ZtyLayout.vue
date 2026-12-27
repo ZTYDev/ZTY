@@ -209,6 +209,9 @@ const navItems: NavItem[] = [
 
 function isActive(path: string) {
   if (path === '/') return route.path === '/'
+  if (path === '/netplay') {
+    return route.path.startsWith('/netplay') || route.path.startsWith('/radmin')
+  }
   return route.path.startsWith(path)
 }
 

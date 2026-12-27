@@ -44,6 +44,7 @@ export const useNetplayStore = defineStore('netplay', () => {
     return phase === 'TunnelReady' || phase === 'Relaying'
   })
   const isRelay = computed(() => status.value?.relay ?? false)
+  const gamePortReady = computed(() => status.value?.game_port_ready ?? false)
   const serverRunning = computed(() => serverStatus.value.running)
 
   const phaseLabel = computed(() => {
@@ -138,6 +139,7 @@ export const useNetplayStore = defineStore('netplay', () => {
         mode.value === 'webrtc' ? tlsFingerprint.value : ''
       )
       if (result.success) {
+        localPort.value = result.local_port
         await fetchStatus()
       } else {
         error.value = result.message
@@ -215,7 +217,7 @@ export const useNetplayStore = defineStore('netplay', () => {
   return {
     status, logs, localIps, serverStatus, isLoading, error,
     roomCode, minecraftPort, peerName, mode, signalServer, tlsFingerprint, peers, localPort,
-    isActive, isHost, isGuest, isConnected, isRelay, serverRunning,
+    isActive, isHost, isGuest, isConnected, isRelay, gamePortReady, serverRunning,
     currentPhase, phaseLabel, modeLabel,
     fetchStatus, fetchLogs, createRoom, joinRoom, disconnect,
     fetchLocalIps, startServer, stopServer, fetchServerStatus,

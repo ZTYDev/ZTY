@@ -72,7 +72,7 @@ export const MORE_NAV: NavGroup[] = [
   {
     label: '工具与帮助',
     items: [
-      { path: '/netplay', label: '联机房间', icon: UI_ICONS.plug, hint: 'ZTY-Link / FRP' },
+      { path: '/netplay', label: '联机房间', icon: UI_ICONS.plug, hint: 'ZTY-Link / FRP / Radmin' },
       { path: '/wiki', label: 'Wiki 浏览器', icon: UI_ICONS.book, hint: '我的世界 Wiki' },
       { path: '/help', label: '帮助中心', icon: UI_ICONS.help, hint: '上手与答疑' },
       { path: '/echo', label: '回声洞', icon: UI_ICONS.messages, hint: '玩家社区' },

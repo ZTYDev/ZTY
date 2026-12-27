@@ -272,12 +272,17 @@
           <div class="status-info">
             <h3>{{ frp.role === 'host' ? '房主模式' : '加入者模式' }} <span class="p2p-badge">FRP 穿透</span></h3>
             <p class="phase-text">房间 {{ frp.info?.room }} · 密钥 {{ frp.info?.key }}</p>
-            <p v-if="frp.role === 'host'">本地端口 {{ frp.info?.local_port }} 已注册到穿透服务器</p>
+            <p v-if="frp.role === 'host'">游戏端口 {{ frp.info?.local_port }} · 隧道已注册到穿透服务器</p>
             <p v-else>请连接 <span class="tunnel-port">127.0.0.1:{{ frp.info?.local_port }}</span></p>
           </div>
           <button class="btn btn-danger" @click="stopFrp">
             <i class="pi pi-times"></i> 断开连接
           </button>
+        </div>
+
+        <div v-if="frp.statusMessage" class="hint-banner" :class="{ 'ready-banner': frp.gamePortReady || frp.role === 'guest' }">
+          <i :class="frp.gamePortReady || frp.role === 'guest' ? 'pi pi-check-circle' : 'pi pi-info-circle'"></i>
+          <span>{{ frp.statusMessage }}</span>
         </div>
 
         <div class="info-card">
@@ -362,6 +367,12 @@ const guestHint = computed(() => {
 })
 
 const linkHint = computed(() => {
+  if (netplayStore.isHost && !netplayStore.gamePortReady) {
+    return `隧道已启动，但游戏端口 ${netplayStore.status?.minecraft_port || netplayStore.minecraftPort} 尚未监听。请先在游戏中对局域网开放，或填写正确的专用服务器端口；开放后无需重建房间。`
+  }
+  if (netplayStore.isHost && netplayStore.gamePortReady) {
+    return '游戏端口已就绪，好友现在可以加入。若仍无法进入，请检查双方游戏版本、模组以及房间码是否一致。'
+  }
   const phase = netplayStore.currentPhase
   if (phase.startsWith('Failed')) {
     return '连接失败：请确认防火墙已放行；WebRTC 在对称 NAT 下可能无法直连，可改用 MCLink（支持中继兜底）。'
@@ -927,6 +938,11 @@ onUnmounted(() => {
   line-height: 1.6;
 }
 .hint-banner i { font-size: 14px; }
+.hint-banner.ready-banner {
+  border-color: color-mix(in srgb, var(--success) 34%, transparent);
+  background: color-mix(in srgb, var(--success) 8%, transparent);
+  color: var(--success-ink);
+}
 
 .info-card {
   padding: 16px;

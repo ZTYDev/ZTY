@@ -24,6 +24,7 @@ use webrtc::peer_connection::RTCPeerConnection;
 
 use super::bridge::Stream;
 use super::framing::{self, PKT_CLOSE, PKT_DATA, PKT_OPEN};
+use super::game_port::GameTarget;
 use super::ws_signal::{WsSender, WsSignalClient};
 use super::{LinkMode, LinkPhase, LinkRole, LinkSession, NetplayState, DEFAULT_LOCAL_TUNNEL_PORT};
 
@@ -183,7 +184,7 @@ struct HostCtx {
     peers: Mutex<HashMap<String, Arc<PeerLink>>>,
     pcs: Mutex<HashMap<String, Arc<RTCPeerConnection>>>,
     pending_ice: Mutex<HashMap<String, Vec<RTCIceCandidateInit>>>,
-    mc_port: u16,
+    game_target: GameTarget,
 }
 
 impl HostCtx {
@@ -192,26 +193,63 @@ impl HostCtx {
             return;
         };
         match kind {
-            PKT_OPEN => {
-                let host = self.clone();
-                let link = link.clone();
-                tokio::spawn(async move { host.open_upstream(link, sid).await });
+            PKT_OPEN => self.ensure_upstream(link, sid),
+            PKT_DATA => {
+                let stream = {
+                    let mut streams = link.streams.lock();
+                    let stream = streams
+                        .entry(sid)
+                        .or_insert_with(Stream::new)
+                        .clone();
+                    stream.write(payload.to_vec());
+                    stream
+                };
+                if !stream.is_attached() {
+                    self.ensure_upstream(link, sid);
+                }
             }
-            PKT_DATA => link.write_data(sid, payload),
             PKT_CLOSE => link.close_stream(sid),
             _ => {}
         }
     }
 
-    async fn open_upstream(self: Arc<Self>, link: Arc<PeerLink>, sid: u16) {
-        let stream = Stream::new();
-        link.streams.lock().insert(sid, stream.clone());
-        match TcpStream::connect(("127.0.0.1", self.mc_port)).await {
+    fn ensure_upstream(self: &Arc<Self>, link: &Arc<PeerLink>, sid: u16) {
+        let stream = {
+            let mut streams = link.streams.lock();
+            let stream = streams.entry(sid).or_insert_with(Stream::new).clone();
+            if stream.is_attached() || !stream.begin_connect() {
+                return;
+            }
+            stream
+        };
+        let host = self.clone();
+        let link = link.clone();
+        tokio::spawn(async move { host.open_upstream(link, sid, stream).await });
+    }
+
+    async fn open_upstream(
+        self: Arc<Self>,
+        link: Arc<PeerLink>,
+        sid: u16,
+        stream: Arc<Stream>,
+    ) {
+        let target = self.game_target.resolve().await;
+        if !target.listening {
+            let message = format!(
+                "本机游戏端口 {} 未监听，请先在游戏中对局域网开放，或填写正确的专用服务器端口",
+                target.port
+            );
+            self.state.log(message.clone());
+            link.close_stream(sid);
+            link.send(PKT_CLOSE, sid, message.as_bytes());
+            return;
+        }
+        match TcpStream::connect(("127.0.0.1", target.port)).await {
             Ok(connection) => {
                 let (mut reader, writer) = connection.into_split();
                 stream.attach(writer);
                 self.state
-                    .log(format!("玩家流 {} 已接入本机游戏端口 {}", sid, self.mc_port));
+                    .log(format!("玩家流 {} 已接入本机游戏端口 {}", sid, target.port));
                 let link_writer = link.clone();
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 65536];
@@ -228,7 +266,7 @@ impl HostCtx {
             Err(e) => {
                 link.close_stream(sid);
                 self.state
-                    .log(format!("接入本机游戏端口 {} 失败：{}", self.mc_port, e));
+                    .log(format!("接入本机游戏端口 {} 失败：{}", target.port, e));
                 link.send(PKT_CLOSE, sid, format!("连接游戏端口失败: {}", e).as_bytes());
             }
         }
@@ -377,7 +415,7 @@ pub async fn start_host(
         peers: Mutex::new(HashMap::new()),
         pcs: Mutex::new(HashMap::new()),
         pending_ice: Mutex::new(HashMap::new()),
-        mc_port,
+        game_target: GameTarget::new(mc_port),
     });
 
     *state.session.lock() = Some(LinkSession {
@@ -488,6 +526,16 @@ impl GuestCtx {
                         stream.attach(writer);
                         guest.link.streams.lock().insert(sid, stream);
                         guest.link.send(PKT_OPEN, sid, b"t");
+                        let opener = guest.clone();
+                        tokio::spawn(async move {
+                            for _ in 0..12 {
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                                if !opener.link.streams.lock().contains_key(&sid) {
+                                    break;
+                                }
+                                opener.link.send(PKT_OPEN, sid, b"t");
+                            }
+                        });
                         guest.state.log(format!("新连接（流 {}），已请求房主接入游戏", sid));
                         let mut buf = vec![0u8; 65536];
                         loop {

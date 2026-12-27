@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use tokio::io::AsyncWriteExt;
@@ -14,6 +15,8 @@ struct Queue {
 
 pub struct Stream {
     queue: Mutex<Queue>,
+    connecting: AtomicBool,
+    attached: AtomicBool,
 }
 
 impl Stream {
@@ -23,6 +26,8 @@ impl Stream {
                 tx: None,
                 pending: Vec::new(),
             }),
+            connecting: AtomicBool::new(false),
+            attached: AtomicBool::new(false),
         })
     }
 
@@ -35,7 +40,18 @@ impl Stream {
         }
     }
 
+    pub fn is_attached(&self) -> bool {
+        self.attached.load(Ordering::Relaxed)
+    }
+
+    pub fn begin_connect(&self) -> bool {
+        self.connecting
+            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
+
     pub fn attach(self: &Arc<Self>, writer: OwnedWriteHalf) {
+        self.attached.store(true, Ordering::Relaxed);
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         {
             let mut queue = self.queue.lock();

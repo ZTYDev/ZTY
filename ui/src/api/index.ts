@@ -1773,6 +1773,7 @@ export interface NetplayStatus {
   mode: string | null
   relay: boolean
   peer_addr: string | null
+  game_port_ready: boolean
   server_running: boolean
   server_port: number
   server_rooms: number
@@ -1814,7 +1815,7 @@ export interface ServerStatus {
 
 export async function netplayGetStatus(): Promise<NetplayStatus> {
   if (!isTauriAvailable()) {
-    return { active: false, role: null, phase: null, room_code: null, local_tunnel_port: null, minecraft_port: null, peer_name: null, mode: null, relay: false, peer_addr: null, server_running: false, server_port: 0, server_rooms: 0 }
+    return { active: false, role: null, phase: null, room_code: null, local_tunnel_port: null, minecraft_port: null, peer_name: null, mode: null, relay: false, peer_addr: null, game_port_ready: false, server_running: false, server_port: 0, server_rooms: 0 }
   }
   return await invoke('netplay_get_status')
 }

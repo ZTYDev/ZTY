@@ -1,11 +1,13 @@
 <template>
   <div class="netplay-view">
     <div class="view-header">
-      <h2 class="page-title-with-icon"><img src="/icons/RedstoneLampOn.png" alt="" class="mc-icon" />联机 <span class="zty-link-tag">{{ activeTab === 'ztylink' ? 'ZTY-Link' : 'FRP' }}</span></h2>
+      <h2 class="page-title-with-icon"><img src="/icons/RedstoneLampOn.png" alt="" class="mc-icon" />联机 <span class="zty-link-tag">{{ activeTab === 'ztylink' ? 'ZTY-Link' : activeTab === 'frp' ? 'FRP' : 'Radmin' }}</span></h2>
       <p class="subtitle">
         {{ activeTab === 'ztylink'
           ? 'MCLink：公共 MQTT 信令 + 打洞/中继 / WebRTC：数据通道直连 / EasyTier：公共节点虚拟局域网'
-          : 'FRP 房主/访客穿透，不需要信令服务器，房主把房间名与密钥发给好友即可' }}
+          : activeTab === 'frp'
+            ? 'FRP 房主/访客穿透，不需要信令服务器，房主把房间名与密钥发给好友即可'
+            : 'Radmin LAN（原 Radmin VPN）虚拟局域网联机，自动识别虚拟 IP、网络状态并生成 Minecraft 地址' }}
       </p>
     </div>
 
@@ -15,6 +17,9 @@
       </button>
       <button class="mode-tab" :class="{ active: activeTab === 'frp' }" @click="switchTab('frp')">
         <i class="pi pi-share-alt"></i> FRP 联机
+      </button>
+      <button class="mode-tab" :class="{ active: activeTab === 'radmin' }" @click="switchTab('radmin')">
+        <i class="pi pi-wifi"></i> Radmin 联机
       </button>
     </div>
 
@@ -191,7 +196,7 @@
       </div>
     </div>
 
-    <div v-else class="tab-pane">
+    <div v-else-if="activeTab === 'frp'" class="tab-pane">
       <div v-if="frp.error" class="error-banner">
         <i class="pi pi-exclamation-triangle"></i>
         <span>{{ frp.error }}</span>
@@ -267,12 +272,17 @@
           <div class="status-info">
             <h3>{{ frp.role === 'host' ? '房主模式' : '加入者模式' }} <span class="p2p-badge">FRP 穿透</span></h3>
             <p class="phase-text">房间 {{ frp.info?.room }} · 密钥 {{ frp.info?.key }}</p>
-            <p v-if="frp.role === 'host'">本地端口 {{ frp.info?.local_port }} 已注册到穿透服务器</p>
+            <p v-if="frp.role === 'host'">游戏端口 {{ frp.info?.local_port }} · 隧道已注册到穿透服务器</p>
             <p v-else>请连接 <span class="tunnel-port">127.0.0.1:{{ frp.info?.local_port }}</span></p>
           </div>
           <button class="btn btn-danger" @click="stopFrp">
             <i class="pi pi-times"></i> 断开连接
           </button>
+        </div>
+
+        <div v-if="frp.statusMessage" class="hint-banner" :class="{ 'ready-banner': frp.gamePortReady || frp.role === 'guest' }">
+          <i :class="frp.gamePortReady || frp.role === 'guest' ? 'pi pi-check-circle' : 'pi pi-info-circle'"></i>
+          <span>{{ frp.statusMessage }}</span>
         </div>
 
         <div class="info-card">
@@ -307,6 +317,8 @@
         </div>
       </div>
     </div>
+
+    <RadminView v-else embedded />
   </div>
 </template>
 
@@ -316,6 +328,7 @@ import { listen } from '@tauri-apps/api/event'
 import { useNetplayStore } from '@/stores/netplay'
 import { useFrpNetplayStore } from '@/stores/netplayFrp'
 import type { NetplayMode } from '@/api'
+import RadminView from '@/views/RadminView.vue'
 
 const netplayStore = useNetplayStore()
 const frp = useFrpNetplayStore()
@@ -329,7 +342,7 @@ const modes: { value: NetplayMode; label: string; desc: string; icon: string }[]
 const serverPort = ref(8765)
 const logBox = ref<HTMLElement | null>(null)
 const frpLogBox = ref<HTMLElement | null>(null)
-const activeTab = ref<'ztylink' | 'frp'>('ztylink')
+const activeTab = ref<'ztylink' | 'frp' | 'radmin'>('ztylink')
 const inviteCopied = ref(false)
 const frpInviteCopied = ref(false)
 
@@ -357,6 +370,12 @@ const guestHint = computed(() => {
 })
 
 const linkHint = computed(() => {
+  if (netplayStore.isHost && !netplayStore.gamePortReady) {
+    return `隧道已启动，但游戏端口 ${netplayStore.status?.minecraft_port || netplayStore.minecraftPort} 尚未监听。请先在游戏中对局域网开放，或填写正确的专用服务器端口；开放后无需重建房间。`
+  }
+  if (netplayStore.isHost && netplayStore.gamePortReady) {
+    return '游戏端口已就绪，好友现在可以加入。若仍无法进入，请检查双方游戏版本、模组以及房间码是否一致。'
+  }
   const phase = netplayStore.currentPhase
   if (phase.startsWith('Failed')) {
     return '连接失败：请确认防火墙已放行；WebRTC 在对称 NAT 下可能无法直连，可改用 MCLink（支持中继兜底）。'
@@ -405,7 +424,7 @@ function clearLogs() {
   netplayStore.logs.lines = []
 }
 
-function switchTab(tab: 'ztylink' | 'frp') {
+function switchTab(tab: 'ztylink' | 'frp' | 'radmin') {
   activeTab.value = tab
   if (tab === 'frp') {
     void frp.loadServerPorts()
@@ -922,6 +941,11 @@ onUnmounted(() => {
   line-height: 1.6;
 }
 .hint-banner i { font-size: 14px; }
+.hint-banner.ready-banner {
+  border-color: color-mix(in srgb, var(--success) 34%, transparent);
+  background: color-mix(in srgb, var(--success) 8%, transparent);
+  color: var(--success-ink);
+}
 
 .info-card {
   padding: 16px;
