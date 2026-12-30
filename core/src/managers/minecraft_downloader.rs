@@ -991,8 +991,15 @@ impl MinecraftDownloader {
                 }
             }
             info!("下载资源索引文件...");
+            if index_path.exists() {
+                let _ = tokio::task::spawn_blocking({
+                    let ip = index_path.clone();
+                    move || fs::remove_file(&ip)
+                }).await;
+            }
             // 多源回退下载索引
             let mut downloaded = false;
+            let mut last_error = String::new();
             for base in &self.sources.asset_index_base_urls {
                 // Bug L-08 修复: 每个源尝试前检查取消
                 if let Some(ref flag) = cancel_flag {
@@ -1003,37 +1010,47 @@ impl MinecraftDownloader {
                 let index_url = if !base.is_empty() {
                     format!("{}/indexes/{}.json", base.trim_end_matches('/'), version_json.asset_index.id)
                 } else {
-                    self.sources.replace_version_url(&version_json.asset_index.url)
+                    version_json.asset_index.url.clone()
                 };
                 match self.download_file(&index_url, &index_path, index_size).await {
                     Ok(_) => {
-                        downloaded = true;
-                        break;
+                        let sha_ok = if let Some(sha) = &index_sha {
+                            let sha = sha.clone();
+                            let ip = index_path.clone();
+                            match tokio::task::spawn_blocking(move || verify_sha1(&ip, &sha)).await {
+                                Ok(Ok(ok)) => ok,
+                                Ok(Err(e)) => {
+                                    error!("索引校验错误: {}", e);
+                                    false
+                                }
+                                Err(e) => {
+                                    error!("SHA1验证任务失败: {}", e);
+                                    false
+                                }
+                            }
+                        } else {
+                            true
+                        };
+                        if sha_ok {
+                            info!("资源索引 SHA1 校验通过");
+                            downloaded = true;
+                            break;
+                        }
+                        let _ = tokio::task::spawn_blocking({
+                            let ip = index_path.clone();
+                            move || fs::remove_file(&ip)
+                        }).await;
+                        last_error = format!("资源索引 SHA1 校验失败 ({})", index_url);
+                        warn!("{}", last_error);
                     }
                     Err(e) => {
+                        last_error = e.clone();
                         warn!("资源索引从 {} 下载失败: {}", base, e);
                     }
                 }
             }
             if !downloaded {
-                return Err("资源索引所有镜像源均下载失败".to_string());
-            }
-
-            if let Some(sha) = &index_sha {
-                let sha = sha.clone();
-                let index_path_clone = index_path.clone();
-                let sha_ok = tokio::task::spawn_blocking(move || {
-                    verify_sha1(&index_path_clone, &sha)
-                }).await.map_err(|e| format!("SHA1验证任务失败: {}", e))??;
-                if sha_ok {
-                    info!("资源索引 SHA1 校验通过");
-                } else {
-                    let _ = tokio::task::spawn_blocking({
-                        let ip = index_path.clone();
-                        move || fs::remove_file(&ip)
-                    }).await;
-                    return Err("资源索引 SHA1 校验失败".to_string());
-                }
+                return Err(format!("资源索引所有镜像源均下载失败: {}", last_error));
             }
         } else {
             info!("使用已存在的资源索引文件");

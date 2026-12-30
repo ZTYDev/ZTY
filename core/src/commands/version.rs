@@ -247,11 +247,8 @@ pub async fn download_version(
     // 与下载器一致地解析实际游戏目录 (相对路径基于 ZTY 数据目录)
     let data_dir = crate::utils::get_app_base_dir();
     let mc_dir = crate::utils::resolve_game_dir(&data_dir, &game_directory);
-    let vanilla_json_path = mc_dir
-        .join("versions")
-        .join(&version_id)
-        .join(format!("{}.json", version_id));
-    let version_already_exists = vanilla_json_path.exists();
+    let vanilla_version_dir = mc_dir.join("versions").join(&version_id);
+    let version_already_exists = is_version_dir_complete(&vanilla_version_dir, &version_id);
     let dependency_only_for_task: Option<bool> = if !has_mod_loaders {
         Some(false)
     } else if !version_already_exists {
@@ -272,6 +269,7 @@ pub async fn download_version(
     // 启动后台下载任务 (Bug-005 修复: 捕获 JoinHandle, 失败时通知前端)
     let app_for_error = app.clone();
     let vid_for_error = version_id.clone();
+    let version_dir_for_error = vanilla_version_dir.clone();
     let join_handle = tokio::spawn(async move {
         // === 使用 MinecraftDownloader 完整下载版本 ===
         // data_dir_for_task = ZTY 数据根目录, game_directory 从配置读取（默认 ".minecraft"）
@@ -291,6 +289,13 @@ pub async fn download_version(
 
         // 版本目录路径（用于取消时清理文件）
         let version_dir = downloader.versions_dir().join(&vid_for_thread);
+        if !version_already_exists {
+            let _ = std::fs::create_dir_all(&version_dir);
+            let _ = std::fs::write(
+                version_dir.join(".zty-incomplete"),
+                chrono::Utc::now().to_rfc3339(),
+            );
+        }
 
         // 在下载管理器中注册此下载。
         //
@@ -373,7 +378,7 @@ pub async fn download_version(
             let index_url = if !base.is_empty() {
                 format!("{}/indexes/{}.json", base.trim_end_matches('/'), version_json.asset_index.id)
             } else {
-                downloader.sources.replace_version_url(&version_json.asset_index.url)
+                version_json.asset_index.url.clone()
             };
             if let Ok(content) = downloader.fetch_text(&index_url).await {
                 asset_index_content_opt = Some(content);
@@ -918,6 +923,7 @@ pub async fn download_version(
             version_dir.join(".zty-complete"),
             chrono::Utc::now().to_rfc3339(),
         );
+        let _ = std::fs::remove_file(version_dir.join(".zty-incomplete"));
 
         if loader_errors.is_empty() {
             info!("[downloader] 所有任务完成, 通知前端 completed");
@@ -958,6 +964,9 @@ pub async fn download_version(
             Ok(Err(e)) => {
                 // 下载逻辑返回错误 → 通知前端
                 tracing::error!("版本 {} 下载失败: {}", vid_for_error, e);
+                if !version_already_exists && version_dir_for_error.exists() {
+                    let _ = std::fs::remove_dir_all(&version_dir_for_error);
+                }
                 // 写回失败状态 (取消状态不会被覆盖), 供刷新页面后查询
                 manager_for_monitor.mark_failed(&vid_for_error, e.clone());
                 let _ = app_for_error.emit("version-download-progress", DownloadProgressResponse {
@@ -975,6 +984,9 @@ pub async fn download_version(
                     "下载任务被取消".to_string()
                 };
                 tracing::error!("版本 {} 下载任务异常: {}", vid_for_error, err_msg);
+                if !version_already_exists && version_dir_for_error.exists() {
+                    let _ = std::fs::remove_dir_all(&version_dir_for_error);
+                }
                 manager_for_monitor.mark_failed(&vid_for_error, err_msg.clone());
                 let _ = app_for_error.emit("version-download-progress", DownloadProgressResponse {
                     version_id: vid_for_error,
@@ -1063,6 +1075,9 @@ pub fn resume_download(
 fn is_version_dir_complete(version_dir: &std::path::Path, version_id: &str) -> bool {
     let json_path = version_dir.join(format!("{}.json", version_id));
     if !json_path.exists() {
+        return false;
+    }
+    if version_dir.join(".zty-incomplete").exists() {
         return false;
     }
     if version_dir.join(".zty-complete").exists() {
