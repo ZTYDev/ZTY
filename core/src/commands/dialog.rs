@@ -8,9 +8,28 @@ use tauri::command;
 /// 用户通过保存对话框主动选择的路径白名单.
 /// 只有这些路径允许被 export_settings_file 等"用户导出"命令写入.
 static APPROVED_SAVE_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+static APPROVED_DIR_ROOTS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
 
 fn approved_save_paths() -> &'static Mutex<HashSet<PathBuf>> {
     APPROVED_SAVE_PATHS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn approved_dir_roots() -> &'static Mutex<Vec<PathBuf>> {
+    APPROVED_DIR_ROOTS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn record_approved_directory(path: &PathBuf) {
+    let mut roots = approved_dir_roots().lock();
+    if roots.len() > 32 {
+        roots.clear();
+    }
+    if !roots.iter().any(|p| p == path) {
+        roots.push(path.clone());
+    }
+}
+
+pub fn approved_directory_roots() -> Vec<PathBuf> {
+    approved_dir_roots().lock().clone()
 }
 
 /// 消费一个已由保存对话框确认的路径. 返回 false 表示该路径未授权.
@@ -40,7 +59,9 @@ fn parse_extensions(filter: &str) -> Vec<&str> {
 pub async fn open_directory_dialog(title: String) -> Option<String> {
     let mut dialog = AsyncFileDialog::new().set_title(&title);
     if let Some(result) = dialog.pick_folder().await {
-        Some(result.path().to_string_lossy().to_string())
+        let path = result.path().to_path_buf();
+        record_approved_directory(&path);
+        Some(path.to_string_lossy().to_string())
     } else {
         None
     }

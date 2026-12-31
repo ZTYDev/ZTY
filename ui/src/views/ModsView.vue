@@ -1474,7 +1474,7 @@ import { useRouter } from 'vue-router'
 import { listen } from '@tauri-apps/api/event'
 import { useModStore } from '@/stores/mod'
 import type { Mod } from '@/stores/mod'
-import { useVersionStore } from '@/stores/version'
+import { useVersionStore, gameVersionOf } from '@/stores/version'
 import { useDownloadCenterStore } from '@/stores/downloadCenter'
 import * as api from '@/api'
 import { openInternalBrowser } from '@/api/browser'
@@ -1781,7 +1781,7 @@ const modVersions = ref<ModPlatformVersion[]>([])
 const availableGameVersions = computed(() => {
   const versions = new Set<string>()
   versionStore.versions.forEach(v => {
-    const baseVersion = v.inherits_from || v.id
+    const baseVersion = gameVersionOf(v)
     if (baseVersion) {
       versions.add(baseVersion)
     }
@@ -1905,7 +1905,7 @@ function goInstallLoader() {
 const currentGameVersion = computed(() => {
   const v = instanceVersion.value
   if (!v) return ''
-  return v.inherits_from || v.id || ''
+  return gameVersionOf(v)
 })
 
 const currentModLoader = computed(() => {
@@ -2567,7 +2567,7 @@ async function checkUpdates() {
   checkingUpdates.value = true
   try {
     const selectedVersion = instanceVersion.value
-    const gameVersion = selectedVersion ? (selectedVersion.inherits_from || selectedVersion.id) : undefined
+    const gameVersion = selectedVersion ? gameVersionOf(selectedVersion) || undefined : undefined
     // P2-17: 传入当前实例的加载器信息
     const loader = currentModLoader.value || undefined
     updateList.value = await api.checkModUpdates(gameVersion, loader, currentInstanceId.value)

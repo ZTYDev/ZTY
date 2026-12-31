@@ -23,6 +23,8 @@ pub struct RunningServer {
     pub handle: tokio::task::JoinHandle<()>,
     pub port: u16,
     pub allow_lan: bool,
+    pub allow_write: bool,
+    pub token: String,
 }
 
 /// MCP 服务器全局状态
@@ -64,6 +66,8 @@ pub struct McpStatus {
     pub running: bool,
     pub port: u16,
     pub allow_lan: bool,
+    pub allow_write: bool,
+    pub token: String,
     pub local_url: String,
     pub lan_url: String,
     pub tool_count: usize,
@@ -72,9 +76,15 @@ pub struct McpStatus {
 impl McpStatus {
     pub fn from_state(state: &McpState) -> Self {
         let guard = state.running.lock();
-        let (running, port, allow_lan) = match guard.as_ref() {
-            Some(server) => (true, server.port, server.allow_lan),
-            None => (false, 0, false),
+        let (running, port, allow_lan, allow_write, token) = match guard.as_ref() {
+            Some(server) => (
+                true,
+                server.port,
+                server.allow_lan,
+                server.allow_write,
+                server.token.clone(),
+            ),
+            None => (false, 0, false, false, String::new()),
         };
         let local_url = if running {
             format!("http://127.0.0.1:{}/mcp", port)
@@ -93,6 +103,8 @@ impl McpStatus {
             running,
             port,
             allow_lan,
+            allow_write,
+            token,
             local_url,
             lan_url,
             tool_count: tools::tool_count(),

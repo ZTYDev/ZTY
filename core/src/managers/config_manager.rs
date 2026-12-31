@@ -143,6 +143,7 @@ impl ConfigManager {
         tracing::debug!("Loading config from: {:?}", path);
         let content = fs::read_to_string(path)?;
         let mut config: AppConfig = toml::from_str(&content)?;
+        Self::decrypt_config_secrets(&mut config);
         // 新增：执行配置迁移
         let loaded_version = config.version.clone();
         if loaded_version != AppConfig::CURRENT_VERSION {
@@ -153,11 +154,46 @@ impl ConfigManager {
         config.validate()?;
         Ok(config)
     }
-    
+
+    fn decrypt_config_secrets(config: &mut AppConfig) {
+        use crate::managers::database::secret::decrypt_token_auto;
+        if !config.download.curseforge_api_key.is_empty() {
+            if let Ok(value) = decrypt_token_auto(&config.download.curseforge_api_key) {
+                config.download.curseforge_api_key = value;
+            }
+        }
+        if !config.ui.github_token.is_empty() {
+            if let Ok(value) = decrypt_token_auto(&config.ui.github_token) {
+                config.ui.github_token = value;
+            }
+        }
+    }
+
+    fn encrypt_config_secrets(config: &AppConfig) -> AppConfig {
+        use crate::managers::database::secret::encrypt_token_auto;
+        let mut out = config.clone();
+        if !out.download.curseforge_api_key.trim().is_empty() {
+            if let Ok(value) = encrypt_token_auto(out.download.curseforge_api_key.trim()) {
+                if value.starts_with("v1:") {
+                    out.download.curseforge_api_key = value;
+                }
+            }
+        }
+        if !out.ui.github_token.trim().is_empty() {
+            if let Ok(value) = encrypt_token_auto(out.ui.github_token.trim()) {
+                if value.starts_with("v1:") {
+                    out.ui.github_token = value;
+                }
+            }
+        }
+        out
+    }
+
     fn save_to_file(path: &PathBuf, config: &AppConfig) -> Result<(), ConfigError> {
         tracing::debug!("Saving config to: {:?}", path);
         config.validate()?;
-        let content = toml::to_string_pretty(config)?;
+        let stored = Self::encrypt_config_secrets(config);
+        let content = toml::to_string_pretty(&stored)?;
         fs::write(path, content)?;
         Ok(())
     }

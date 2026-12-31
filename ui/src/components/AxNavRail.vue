@@ -184,8 +184,8 @@ function versionIcon(loader?: string | null) {
           :key="version.id"
           :to="{ path: '/instance/' + version.id }"
           class="ax-rail-btn ax-quick-btn"
-          :title="version.display_name || version.name || version.version_id"
-          :aria-label="version.display_name || version.name || version.version_id"
+          :title="version.display_name || version.name || version.display_id || version.version_id"
+          :aria-label="version.display_name || version.name || version.display_id || version.version_id"
         >
           <img :src="versionIcon(version.mod_loader)" alt="" class="ax-quick-icon" />
         </router-link>

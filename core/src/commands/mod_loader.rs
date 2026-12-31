@@ -37,7 +37,7 @@ pub async fn fetch_mod_loaders(
     let game_directory = resolve_game_directory(&config_state)?;
 
     let manager = ModLoaderManager::new(game_directory);
-    manager.get_all_loaders(&mc_version).await
+    manager.get_all_loaders(&crate::utils::version_display_id(&mc_version)).await
 }
 
 /// 获取指定 Minecraft 版本下指定加载器的可用版本列表
@@ -56,7 +56,7 @@ pub async fn fetch_mod_loader_versions(
     let game_directory = resolve_game_directory(&config_state)?;
 
     let manager = ModLoaderManager::new(game_directory);
-    Ok(manager.get_loader_versions(loader, &mc_version).await)
+    Ok(manager.get_loader_versions(loader, &crate::utils::version_display_id(&mc_version)).await)
 }
 
 /// 仅检查指定加载器与 Minecraft 版本的兼容性 (不请求 API)
@@ -68,7 +68,7 @@ pub fn check_mod_loader_compatibility(
     mc_version: String,
     loader: ModLoaderType,
 ) -> Result<serde_json::Value, String> {
-    let (supported, reason) = ModLoaderManager::check_support(loader, &mc_version);
+    let (supported, reason) = ModLoaderManager::check_support(loader, &crate::utils::version_display_id(&mc_version));
     Ok(serde_json::json!({
         "loader": loader,
         "mc_version": mc_version,
@@ -93,11 +93,48 @@ pub async fn install_mod_loader(
         request.loader_version,
         request.minecraft_version
     );
+    crate::utils::validate_version_id(&request.minecraft_version)?;
+    if let Some(custom_id) = &request.custom_version_id {
+        crate::utils::validate_version_id(custom_id)?;
+    }
 
     let game_directory = resolve_game_directory(&config_state)?;
 
+    // 每次安装都生成带时间戳的唯一版本 ID, 避免覆盖上一次安装的加载器版本
+    let timestamp_tag = chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let versions_root = game_directory.join("versions");
+    let loader_base_id = format!(
+        "{}-{}",
+        crate::utils::version_display_id(&request.minecraft_version),
+        request.loader.as_str()
+    );
+    let loader_unique_id = crate::utils::unique_version_id(&versions_root, &loader_base_id, &timestamp_tag);
+    let request = LoaderInstallRequest {
+        custom_version_id: Some(loader_unique_id.clone()),
+        ..request
+    };
+
     let manager = ModLoaderManager::new(game_directory);
-    let result = manager.install_loader(&request).await?;
+    let result = match manager.install_loader(&request).await {
+        Ok(result) => result,
+        Err(e) => {
+            let _ = std::fs::remove_dir(versions_root.join(&loader_unique_id));
+            return Err(e);
+        }
+    };
+
+    // 写入完成标记与时间戳, 供版本扫描判断安装完整性
+    let loader_dir = versions_root.join(&result.version_id);
+    std::fs::write(
+        loader_dir.join(".zty-complete"),
+        chrono::Utc::now().to_rfc3339(),
+    )
+    .map_err(|e| format!("写入完成标记失败: {}", e))?;
+    std::fs::write(
+        loader_dir.join(crate::utils::VERSION_TIMESTAMP_FILE),
+        &timestamp_tag,
+    )
+    .map_err(|e| format!("写入时间戳标记失败: {}", e))?;
 
     // 加载器版本继承原版版本的隔离设置
     let base_isolated = {

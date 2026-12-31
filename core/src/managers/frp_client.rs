@@ -10,6 +10,58 @@ pub struct FrpRuntime {
     pub child: tokio::process::Child,
     pub stdin: Option<tokio::process::ChildStdin>,
     pub logs: Arc<PlMutex<VecDeque<String>>>,
+    pub config_path: Option<PathBuf>,
+}
+
+impl Drop for FrpRuntime {
+    fn drop(&mut self) {
+        if let Some(path) = self.config_path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+        let _ = self.child.start_kill();
+    }
+}
+
+pub fn write_private_frpc_config(toml_text: &str) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!(
+        "zty-frpc-{}.toml",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x80);
+    }
+    let mut file = opts
+        .open(&path)
+        .map_err(|e| format!("创建 frpc 配置文件失败: {}", e))?;
+    if let Err(e) = file.write_all(toml_text.as_bytes()).and_then(|_| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("写入 frpc 配置文件失败: {}", e));
+    }
+    Ok(path)
+}
+
+fn sanitize_toml_value(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c == '"' || c == '\\' || c == '\n' || c == '\r' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +238,13 @@ async fn resolve_openfrp_frpc_url(client: &reqwest::Client) -> Result<String, St
 }
 
 async fn download_to(client: &reqwest::Client, url: &str, dest: &Path) -> Result<(), String> {
+    use futures_util::StreamExt;
+    use std::io::Write as _;
+
+    const MAX_FRPC_BYTES: u64 = 200 * 1024 * 1024;
+    if !url.starts_with("https://") {
+        return Err("frpc 下载地址必须使用 HTTPS".to_string());
+    }
     let resp = client
         .get(url)
         .send()
@@ -194,11 +253,26 @@ async fn download_to(client: &reqwest::Client, url: &str, dest: &Path) -> Result
     if !resp.status().is_success() {
         return Err(format!("下载 frpc 失败: HTTP {}", resp.status()));
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("读取 frpc 数据失败: {}", e))?;
-    std::fs::write(dest, &bytes).map_err(|e| format!("写入 frpc 失败: {}", e))
+    if let Some(len) = resp.content_length() {
+        if len > MAX_FRPC_BYTES {
+            return Err("frpc 压缩包超过大小限制".to_string());
+        }
+    }
+    let mut file = std::fs::File::create(dest).map_err(|e| format!("创建 frpc 文件失败: {}", e))?;
+    let mut stream = resp.bytes_stream();
+    let mut written: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("读取 frpc 数据失败: {}", e))?;
+        written = written.saturating_add(chunk.len() as u64);
+        if written > MAX_FRPC_BYTES {
+            drop(file);
+            let _ = std::fs::remove_file(dest);
+            return Err("frpc 压缩包超过大小限制".to_string());
+        }
+        file.write_all(&chunk)
+            .map_err(|e| format!("写入 frpc 失败: {}", e))?;
+    }
+    file.flush().map_err(|e| format!("写入 frpc 失败: {}", e))
 }
 
 fn extract_frpc(zip_path: &Path, dest_exe: &Path) -> Result<(), String> {
@@ -259,6 +333,7 @@ pub fn spawn_frpc(
         child,
         stdin,
         logs,
+        config_path: None,
     })
 }
 
@@ -342,13 +417,19 @@ pub fn build_custom_toml(
     use_tls: bool,
     compression: bool,
 ) -> String {
-    let safe_name = proxy_name.replace('"', "_");
+    let safe_name = sanitize_toml_value(proxy_name);
+    let safe_addr = sanitize_toml_value(server_addr);
+    let safe_protocol = match protocol {
+        "udp" => "udp",
+        _ => "tcp",
+    };
+    let safe_local_ip = sanitize_toml_value(local_ip);
     let auth = if token.trim().is_empty() {
         String::new()
     } else {
         format!(
             "auth.method = \"token\"\nauth.token = \"{}\"\n",
-            token.replace('"', "")
+            sanitize_toml_value(token.trim())
         )
     };
     format!(
@@ -363,13 +444,13 @@ pub fn build_custom_toml(
          localPort = {lport}\n\
          remotePort = {rport}\n\
          transport.useCompression = {comp}\n",
-        addr = server_addr,
+        addr = safe_addr,
         port = server_port,
         auth = auth,
         tls = use_tls,
         name = safe_name,
-        ptype = protocol,
-        lip = local_ip,
+        ptype = safe_protocol,
+        lip = safe_local_ip,
         lport = local_port,
         rport = remote_port,
         comp = compression,
@@ -383,8 +464,8 @@ pub fn build_stcp_host_toml(
     port: u16,
     key: &str,
 ) -> String {
-    let safe_room = room.replace('"', "_");
-    let safe_key = key.replace('"', "_");
+    let safe_room = sanitize_toml_value(room);
+    let safe_key = sanitize_toml_value(key);
     format!(
         "serverAddr = \"{addr}\"\n\
          serverPort = {sport}\n\n\
@@ -394,7 +475,7 @@ pub fn build_stcp_host_toml(
          secretKey = \"{key}\"\n\
          localIP = \"127.0.0.1\"\n\
          localPort = {lport}\n",
-        addr = server_addr,
+        addr = sanitize_toml_value(server_addr),
         sport = server_port,
         name = safe_room,
         key = safe_key,
@@ -409,8 +490,8 @@ pub fn build_stcp_visitor_toml(
     local_port: u16,
     key: &str,
 ) -> String {
-    let safe_room = room.replace('"', "_");
-    let safe_key = key.replace('"', "_");
+    let safe_room = sanitize_toml_value(room);
+    let safe_key = sanitize_toml_value(key);
     format!(
         "serverAddr = \"{addr}\"\n\
          serverPort = {sport}\n\n\
@@ -421,7 +502,7 @@ pub fn build_stcp_visitor_toml(
          secretKey = \"{key}\"\n\
          bindAddr = \"127.0.0.1\"\n\
          bindPort = {lport}\n",
-        addr = server_addr,
+        addr = sanitize_toml_value(server_addr),
         sport = server_port,
         name = safe_room,
         key = safe_key,

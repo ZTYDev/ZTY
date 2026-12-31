@@ -326,7 +326,16 @@ mod tests {
     #[test]
     fn test_assign_and_get_skin() {
         let uuid = "test-uuid-12345";
+        let dir = get_offline_skin_dir();
+        let skin_file = dir.join("steve.png");
+        let created = !skin_file.exists();
+        if created {
+            std::fs::write(&skin_file, b"png").unwrap();
+        }
         let result = assign_skin_to_uuid(uuid, "steve.png", "Steve", false, "builtin", None);
+        if let Err(e) = &result {
+            eprintln!("assign failed: {}", e);
+        }
         assert!(result.is_ok());
 
         let skin = get_skin_for_uuid(uuid);
@@ -335,5 +344,8 @@ mod tests {
 
         // cleanup
         remove_skin_assignment(uuid).ok();
+        if created {
+            let _ = std::fs::remove_file(&skin_file);
+        }
     }
 }

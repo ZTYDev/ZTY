@@ -16,7 +16,7 @@ import {
   type ModpackImportProgress
 } from '@/api'
 import { listenToJavaDownloadProgress, listenToLaunchProgress, type LaunchProgress } from '@/api/gameLaunch'
-import { autoStartMcpServer } from '@/api/mcp'
+import { autoStartMcpServer, isMcpCommandAllowed } from '@/api/mcp'
 
 /**
  * 启动器运行期能力: 全局下载进度、整合包拖拽导入、MCP 命令桥接。
@@ -295,6 +295,15 @@ export function useLauncherRuntime(router: Router) {
         'mcp_invoke_request',
         async (event) => {
           const { id, command, args } = event.payload
+          if (!isMcpCommandAllowed(command)) {
+            await invoke('mcp_invoke_response', {
+              id,
+              ok: false,
+              data: null,
+              error: `命令 ${String(command)} 不在 MCP 允许列表内`
+            }).catch(() => {})
+            return
+          }
           try {
             const result = await invoke(command, args ?? {})
             await invoke('mcp_invoke_response', { id, ok: true, data: result ?? null, error: null })

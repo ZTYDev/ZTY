@@ -81,6 +81,68 @@ fn data_dir() -> PathBuf {
     crate::utils::get_app_base_dir().join("server_host")
 }
 
+fn servers_root() -> PathBuf {
+    crate::utils::get_app_base_dir().join("servers")
+}
+
+fn is_authorized_server_dir(canonical: &Path) -> bool {
+    let root_ok = servers_root()
+        .canonicalize()
+        .map(|root| canonical.starts_with(&root))
+        .unwrap_or(false);
+    if root_ok {
+        return true;
+    }
+    crate::commands::dialog::approved_directory_roots()
+        .iter()
+        .filter_map(|p| p.canonicalize().ok())
+        .any(|root| canonical.starts_with(&root))
+}
+
+fn authorize_server_dir(dir: &Path) -> Result<PathBuf, String> {
+    if !dir.is_dir() {
+        return Err(format!("服务器目录不存在: {}", dir.display()));
+    }
+    let canonical = dir
+        .canonicalize()
+        .map_err(|e| format!("服务器目录无效: {}", e))?;
+    if !is_authorized_server_dir(&canonical) {
+        return Err("服务器目录不在允许范围内".to_string());
+    }
+    Ok(canonical)
+}
+
+fn resolve_core_file(dir: &Path, core_file: &str) -> Result<PathBuf, String> {
+    let raw = core_file.strip_prefix('@').unwrap_or(core_file);
+    if raw.trim().is_empty() {
+        return Err("未检测到服务端核心文件".to_string());
+    }
+    let rel = Path::new(raw);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err("核心文件路径不合法".to_string());
+    }
+    let base = dir
+        .canonicalize()
+        .map_err(|e| format!("服务器目录无效: {}", e))?;
+    let target = dir
+        .join(rel)
+        .canonicalize()
+        .map_err(|e| format!("核心文件不存在: {}", e))?;
+    if !target.starts_with(&base) || !target.is_file() {
+        return Err("核心文件不在服务器目录内".to_string());
+    }
+    Ok(target)
+}
+
 fn servers_path() -> PathBuf {
     data_dir().join("servers.json")
 }
@@ -295,14 +357,17 @@ pub async fn server_host_create(
         .unwrap_or("server")
         .to_string();
 
-    let dir = if request.dir.trim().is_empty() {
-        crate::utils::get_app_base_dir()
-            .join("servers")
-            .join(&id)
-    } else {
+    let custom_dir = !request.dir.trim().is_empty();
+    let mut dir = if custom_dir {
         PathBuf::from(request.dir.trim())
+    } else {
+        servers_root().join(&id)
     };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建服务器目录失败: {}", e))?;
+    if custom_dir {
+        dir = authorize_server_dir(&dir)?;
+    } else {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建服务器目录失败: {}", e))?;
+    }
 
     emit_progress(&app_handle, &id, "preparing", "", 0);
 
@@ -356,9 +421,13 @@ pub fn server_host_update(
         .iter_mut()
         .find(|s| s.id == instance.id)
         .ok_or_else(|| "服务器不存在".to_string())?;
-    *target = instance.clone();
+    let mut updated = instance;
+    updated.id = target.id.clone();
+    updated.dir = target.dir.clone();
+    updated.core_file = target.core_file.clone();
+    *target = updated.clone();
     persist_servers(&servers)?;
-    Ok(instance)
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -455,6 +524,7 @@ pub async fn server_host_start(
     if !dir.exists() {
         return Err(format!("服务器目录不存在: {}", instance.dir));
     }
+    resolve_core_file(&dir, &instance.core_file)?;
 
     if crate::managers::frp_client::is_port_in_use(instance.port) {
         return Err(format!(

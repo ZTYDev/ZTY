@@ -56,6 +56,20 @@
           {{ loader.label }}
         </button>
       </div>
+      <div class="filter-buttons filter-buttons-dep">
+        <button
+          class="filter-btn filter-btn-loader"
+          :class="{ active: versionStore.showDependencyOnly }"
+          @click="versionStore.showDependencyOnly = !versionStore.showDependencyOnly"
+        >
+          <i :class="versionStore.showDependencyOnly ? 'pi pi-eye' : 'pi pi-eye-slash'"></i>
+          <span>显示前置原版</span>
+        </button>
+        <button class="filter-btn filter-btn-loader" :disabled="cleaningDependencyVersions" @click="cleanupDependencyVersions">
+          <i :class="cleaningDependencyVersions ? 'pi pi-spin pi-spinner' : 'pi pi-trash'"></i>
+          <span>{{ cleaningDependencyVersions ? '清理中…' : '清理无用前置版本' }}</span>
+        </button>
+      </div>
     </div>
 
     <!-- 版本列表 -->
@@ -76,9 +90,10 @@
           </div>
           <div class="version-content">
             <h3 class="version-name">
-              <span class="version-name-text" :title="version.name || version.version_id">
-                {{ version.name || version.version_id }}
+              <span class="version-name-text" :title="version.version_id || version.name || version.display_id">
+                {{ version.name || version.display_id || version.version_id }}
               </span>
+              <span v-if="duplicateVersionNames.has(version.name || version.display_id || version.version_id || '')" class="version-isolation-tag" :title="version.version_id">同名副本</span>
               <span v-if="getLoaderTag(version)" class="version-loader-tag" :class="getLoaderTagClass(version)">{{ getLoaderTag(version) }}</span>
               <span v-if="version.isolated" class="version-isolation-tag"><i class="pi pi-shield"></i>隔离</span>
               <span v-if="isInstalling(version)" class="version-installing-tag">
@@ -87,7 +102,7 @@
             </h3>
             <p class="version-type-label">
               {{ getVersionTypeLabel(version.version_type) }}
-              <span v-if="version.name && version.name !== version.version_id" class="version-id">{{ version.version_id }}</span>
+              <span v-if="version.version_id && (version.name !== (version.display_id || version.version_id) || version.mod_loader || version.inherits_from)" class="version-id">{{ version.display_id || version.version_id }}</span>
             </p>
             <p class="version-date">下载于 {{ formatDate(version.downloadTime) || '未知时间' }}</p>
           </div>
@@ -482,13 +497,13 @@
             </div>
 
             <div class="config-row">
-              <label class="config-label">启动前命令</label>
+              <label class="config-label">启动前脚本</label>
               <div class="config-control">
                 <input
                   v-model="editForm.preLaunchCommand"
                   type="text"
                   class="form-input"
-                  placeholder="在游戏目录执行，例如 taskkill /F /IM java.exe"
+                  placeholder="填写游戏目录或实例目录内的 .bat/.cmd 脚本路径，例如 pre-launch.bat"
                 />
               </div>
             </div>
@@ -581,7 +596,7 @@
             </div>
           </div>
           </template>
-          <p class="form-hint">版本 ID: {{ editingVersion?.version_id }}</p>
+          <p class="form-hint">版本 ID: {{ editingVersion?.display_id || editingVersion?.version_id }}</p>
         </div>
         <div class="modal-footer">
           <button class="btn-secondary" @click="showEditDialog = false">取消</button>
@@ -605,7 +620,7 @@
             <i class="pi pi-server"></i>
           </div>
           <p class="dialog-lead">
-            启动 <strong>{{ javaConfirmVersion?.version_id }}</strong> 需要 <strong>Java {{ javaConfirmRecommended }}</strong>
+            启动 <strong>{{ javaConfirmVersion?.display_id || javaConfirmVersion?.version_id }}</strong> 需要 <strong>Java {{ javaConfirmRecommended }}</strong>
           </p>
           <p class="warning-text">ZTY 目录中没有匹配的 Java，请选择获取方式</p>
         </div>
@@ -1081,6 +1096,27 @@ function showToast(message: string, type: 'success' | 'error' | 'info' = 'error'
   }, 5000)
 }
 
+const cleaningDependencyVersions = ref(false)
+
+async function cleanupDependencyVersions() {
+  if (cleaningDependencyVersions.value) return
+  cleaningDependencyVersions.value = true
+  try {
+    const result = await versionStore.cleanupDependencyVersions()
+    if (result.removed > 0) {
+      showToast(`已清理 ${result.removed} 个无用的前置原版版本`, 'success')
+    } else if (result.failed > 0) {
+      showToast(`有 ${result.failed} 个前置版本清理失败`)
+    } else {
+      showToast('没有可清理的无用前置版本', 'info')
+    }
+  } catch (e) {
+    showToast('清理前置版本失败: ' + (e as Error).message)
+  } finally {
+    cleaningDependencyVersions.value = false
+  }
+}
+
 /** 刷新运行中的游戏进程 (进程自然退出后自动清除状态) */
 async function refreshRunningGame() {
   try {
@@ -1345,6 +1381,19 @@ const downloadVersionTypes: { label: string; value: string; iconImg?: string }[]
 
 const selectedVersion = computed(() => versionStore.selectedVersion)
 
+const duplicateVersionNames = computed(() => {
+  const counts = new Map<string, number>()
+  for (const v of versionStore.versions) {
+    const key = v.name || v.display_id || v.version_id || ''
+    counts.set(key, (counts.get(key) || 0) + 1)
+  }
+  return new Set(
+    Array.from(counts.entries())
+      .filter(([, count]) => count > 1)
+      .map(([key]) => key)
+  )
+})
+
 const filteredVersions = computed(() => {
   let versions = versionStore.versions
 
@@ -1581,6 +1630,9 @@ const progressText = computed(() => {
   if (downloadProgress.value.status === 'extracting') {
     return '解压中...'
   }
+  if (downloadProgress.value.status === 'installing_loader') {
+    return '正在安装模组加载器...'
+  }
   if (downloadProgress.value.progress !== undefined && downloadProgress.value.total !== undefined) {
     return `${formatSize(downloadProgress.value.progress)} / ${formatSize(downloadProgress.value.total)}`
   }
@@ -1620,6 +1672,7 @@ function getStatusText(status: string): string {
     downloading: '下载中...',
     verifying: '验证中...',
     extracting: '解压中...',
+    installing_loader: '安装模组加载器...',
     completed: '下载完成!',
     failed: '下载失败',
     cancelled: '已取消',
@@ -2261,8 +2314,8 @@ const copyForm = reactive({
 
 function openCopyDialog(version: any) {
   copySourceVersion.value = version
-  copyForm.sourceName = version.name || version.version_id || ''
-  copyForm.newName = `${version.version_id || version.id}-副本`
+  copyForm.sourceName = version.name || version.display_id || version.version_id || ''
+  copyForm.newName = `${version.display_id || version.version_id || version.id}-副本`
   copyForm.copyInstanceData = version.isolated === true
   showCopyDialog.value = true
 }
@@ -2981,6 +3034,7 @@ async function confirmDownloadWithLoader() {
   }
 
   const isolated = isolateVersion.value
+  const displayName = downloadDisplayName.value.trim()
   closeLoaderDialog()
   showDownloadProgress.value = true
   // 注册到全局下载中心: 离开本页后由 Z 悬浮窗继续展示进度
@@ -3036,13 +3090,13 @@ async function confirmDownloadWithLoader() {
         version.id,
         loaderSpecs,
         isolated,
-        downloadDisplayName.value.trim() || undefined
+        displayName || undefined
       )
     } else {
       await downloadVersionApi(
         version.id,
         isolated,
-        downloadDisplayName.value.trim() || undefined
+        displayName || undefined
       )
     }
 
@@ -3390,9 +3444,34 @@ watch(
   height: 16px;
 }
 
-.filter-btn-loader .filter-btn-icon {
+.filter-buttons-loader .filter-btn-icon {
   width: 14px;
   height: 14px;
+}
+
+.filter-buttons-dep {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--ctl-radius);
+}
+
+.filter-buttons-dep .filter-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.filter-buttons-dep .filter-btn i {
+  font-size: 12px;
+}
+
+.filter-buttons-dep .filter-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .dialog-search {

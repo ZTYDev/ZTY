@@ -54,6 +54,9 @@ ZTY/
 ├─ zty_launcher.db-wal        SQLite 预写日志（自动生成）
 ├─ zty_launcher.db-shm        SQLite 共享内存文件（自动生成）
 ├─ master.salt                数据库敏感字段加密用的主盐值
+├─ master.key                 本地主密钥（加密账号令牌、FRP 配置、API Key 等）
+├─ accounts.json              本地账号列表（令牌字段为加密存储）
+├─ yggdrasil_accounts.json    第三方皮肤站账号
 ├─ yggdrasil_accounts.lock    第三方皮肤站账号文件的进程锁
 └─ mods/                      旧版全局模组目录（启动时会自动迁移到 .minecraft/mods）
 ```
@@ -89,6 +92,8 @@ ZTY/
 | `migration_backups/` | 数据库升级备份 | 数据库版本迁移 |
 | `zty_launcher.db` | 数据库 | 版本、账号、模组、设置、启动历史 |
 | `master.salt` | 加密主盐值 | 加密保存微软/皮肤站令牌 |
+| `master.key` | 本地主密钥 | 加解密账号令牌、FRP token、CurseForge/GitHub API Key |
+| `accounts.json` / `yggdrasil_accounts.json` | 账号数据 | 管理页账号登录状态 |
 | `mods/`（旧版） | 旧版全局模组 | 启动时自动迁移到 `.minecraft/mods`，之后可删除 |
 
 ---
@@ -128,6 +133,7 @@ ZTY/
 **不要删除：**
 - `zty_launcher.db`：删了会丢失版本记录、账号、模组与设置。
 - `master.salt`：删了会导致已保存的账号令牌无法解密，需要重新登录。
+- `master.key`：删了会导致已保存的账号令牌、FRP token、CurseForge/GitHub API Key 全部无法解密，需要重新登录并重新填写这些密钥。
 - `config/config.toml`：删了会恢复默认设置。
 
 ---

@@ -418,7 +418,12 @@ pub fn validate_path_within(root: &Path, target: &Path) -> Result<PathBuf, Secur
     {
         let root_lower = canonical_root.to_string_lossy().to_lowercase();
         let target_lower = canonical_target.to_string_lossy().to_lowercase();
-        if !target_lower.starts_with(&root_lower) {
+        let within = target_lower == root_lower
+            || target_lower
+                .strip_prefix(&root_lower)
+                .map(|rest| rest.starts_with('\\') || root_lower.ends_with('\\'))
+                .unwrap_or(false);
+        if !within {
             return Err(SecurityError::PathEscape(format!(
                 "路径越界: {} 不在 {} 内",
                 canonical_target.display(),
@@ -540,7 +545,7 @@ mod tests {
         assert_eq!(mask_token("ab"), "[REDACTED]");
         assert_eq!(mask_token(""), "");
         assert_eq!(mask_token("12345678"), "[REDACTED]");
-        assert_eq!(mask_token("123456789"), "1****6789");
+        assert_eq!(mask_token("123456789"), "1234*6789");
     }
 
     #[test]

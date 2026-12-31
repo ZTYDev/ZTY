@@ -27,6 +27,13 @@ pub use path::{
     legacy_instance_data_dir,
     ensure_instance_data_dir,
     migrate_all_legacy_instances,
+    split_version_timestamp,
+    version_display_id,
+    unique_version_id,
+    validate_version_id,
+    validate_instance_id,
+    validate_file_name,
+    VERSION_TIMESTAMP_FILE,
 };
 pub use security::{
     encrypt_with_master_key,

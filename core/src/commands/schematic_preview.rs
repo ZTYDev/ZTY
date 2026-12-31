@@ -240,8 +240,22 @@ fn resolve_source(state: &State<'_, AppState>, source: &SchematicSource) -> Resu
             instance_id,
             relative_path,
         } => {
+            crate::utils::validate_instance_id(instance_id)?;
+            let rel = Path::new(relative_path);
+            if rel.is_absolute()
+                || rel.components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                    )
+                })
+            {
+                return Err("蓝图路径不合法".to_string());
+            }
             let dir = resolve_instance_dir(state, instance_id);
-            Ok((dir.join(relative_path), Some(instance_id.clone())))
+            Ok((dir.join(rel), Some(instance_id.clone())))
         }
         SchematicSource::Remote { .. } | SchematicSource::Shimu { .. } => {
             Err("在线蓝图源尚未接入，请从本地或实例打开蓝图。".to_string())

@@ -81,7 +81,12 @@ watch(pageKey, readPages, { immediate: true })
     <div v-if="error" class="ax-toast err">{{ error }}</div>
 
     <section v-if="currentPage" class="theme-frame">
-      <div class="theme-frame-body" v-html="currentPage.html"></div>
+      <iframe
+        class="theme-frame-body"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+        :srcdoc="currentPage.html"
+      ></iframe>
     </section>
 
     <div v-else class="ax-empty" style="min-height: 40vh">
@@ -110,6 +115,11 @@ watch(pageKey, readPages, { immediate: true })
 }
 
 .theme-frame-body {
+  display: block;
+  width: 100%;
+  min-height: 60vh;
+  border: 0;
+  background: transparent;
   padding: 20px;
   font-size: 13.5px;
   line-height: 1.65;

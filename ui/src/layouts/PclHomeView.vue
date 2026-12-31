@@ -127,7 +127,7 @@
             <span class="pcl-version-icon"><i class="pi pi-box"></i></span>
             <span class="pcl-account-info">
               <strong>{{ version.display_name || version.name }}</strong>
-              <small>{{ version.mod_loader || '原版' }} · {{ version.version_id }}</small>
+              <small>{{ version.mod_loader || '原版' }} · {{ version.display_id || version.version_id }}</small>
             </span>
             <i v-if="version.id === versionStore.selectedVersionId" class="pi pi-check"></i>
           </button>
@@ -346,7 +346,7 @@ const sessionHint = computed(() => {
 const versionLabel = computed(() => {
   const version = versionStore.selectedVersion
   if (!version) return '未选择版本'
-  return version.display_name || version.name || version.version_id || '未选择版本'
+  return version.display_name || version.name || version.display_id || version.version_id || '未选择版本'
 })
 
 const installedVersions = computed(() =>

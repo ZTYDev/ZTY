@@ -57,10 +57,14 @@ fn read_inherits_from(game_dir: &Path, version_id: &str) -> Option<String> {
         .join(format!("{}.json", version_id));
     let text = std::fs::read_to_string(json_path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    value
+    let parent = value
         .get("inheritsFrom")
-        .and_then(|item| item.as_str())
-        .map(|item| item.to_string())
+        .and_then(|item| item.as_str())?
+        .to_string();
+    if crate::utils::validate_version_id(&parent).is_err() {
+        return None;
+    }
+    Some(parent)
 }
 
 /// 方块名到候选纹理文件名的映射 (去掉属性与变体后缀)
@@ -106,6 +110,7 @@ pub async fn read_block_textures(
 ) -> Result<HashMap<String, String>, String> {
     use base64::Engine as _;
 
+    crate::utils::validate_version_id(&version_id)?;
     let config = state
         .config_manager
         .get_config()

@@ -8038,7 +8038,7 @@ dependencies = [
 
 [[package]]
 name = "zest-to-you"
-version = "0.0.0"
+version = "3.9.6"
 dependencies = [
  "aes-gcm",
  "anyhow",

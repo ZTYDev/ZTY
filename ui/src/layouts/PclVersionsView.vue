@@ -14,7 +14,7 @@
           <span class="pcl-list-icon"><i class="pi pi-box"></i></span>
           <span class="pcl-list-text">
             <strong>{{ version.display_name || version.name }}</strong>
-            <small>{{ version.mod_loader || '原版' }} · {{ version.version_id }}</small>
+            <small>{{ version.mod_loader || '原版' }} · {{ version.display_id || version.version_id }}</small>
           </span>
           <button type="button" class="pcl-mini-btn" @click="selectVersion(version.id)">
             <i :class="version.id === versionStore.selectedVersionId ? 'pi pi-check' : 'pi pi-play'"></i>

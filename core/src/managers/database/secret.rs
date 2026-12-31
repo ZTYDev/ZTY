@@ -33,6 +33,12 @@ pub fn decrypt_token(stored: &str, master_key: &[u8; 32]) -> Result<String, Stri
     }
     let nonce_bytes = B64.decode(parts[1]).map_err(|e| e.to_string())?;
     let ct = B64.decode(parts[2]).map_err(|e| e.to_string())?;
+    if nonce_bytes.len() != 12 {
+        return Err("token nonce 长度无效".to_string());
+    }
+    if ct.is_empty() || ct.len() < 16 {
+        return Err("token 密文长度无效".to_string());
+    }
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(master_key));
     let pt = cipher.decrypt(Nonce::from_slice(&nonce_bytes), ct.as_ref())
         .map_err(|e| format!("解密失败: {}", e))?;

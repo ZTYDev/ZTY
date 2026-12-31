@@ -510,10 +510,17 @@ impl MinecraftDownloader {
         }
 
         let manifest = self.get_version_manifest().await?;
+        // 本地目录名可能带时间戳后缀 (如 "26.3-20261230153012345"), 清单里只有基础 ID,
+        // 查不到时去掉后缀再查一次, 避免本地 JSON 被删后无法重新拉取.
+        let lookup_id = if manifest.versions.iter().any(|v| v.id == version_id) {
+            version_id.to_string()
+        } else {
+            crate::utils::version_display_id(version_id)
+        };
         let version = manifest
             .versions
             .iter()
-            .find(|v| v.id == version_id)
+            .find(|v| v.id == lookup_id)
             .ok_or_else(|| format!("版本 {} 未在清单中找到", version_id))?;
 
         let version_url = version.url.clone();
@@ -1372,10 +1379,26 @@ impl MinecraftDownloader {
         progress_callback: Option<&(dyn Fn(u64, u64) + Send + Sync)>,
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<PathBuf, String> {
-        info!("下载版本 {} 的客户端JAR...", version_json.id);
+        let dest_id = version_json.id.clone();
+        self.download_version_jar_to_with_cancel(version_json, &dest_id, progress_callback, cancel_flag)
+            .await
+    }
+
+    /// 把客户端 JAR 下载到指定版本 ID 的目录.
+    ///
+    /// 清单 JSON 的 id 与本地目录名可能不一致 (本地目录带时间戳后缀),
+    /// 此时按清单 ID 下载会写进另一个目录, 启动器随后仍找不到 JAR.
+    pub async fn download_version_jar_to_with_cancel(
+        &self,
+        version_json: &VersionJson,
+        dest_version_id: &str,
+        progress_callback: Option<&(dyn Fn(u64, u64) + Send + Sync)>,
+        cancel_flag: Option<Arc<AtomicBool>>,
+    ) -> Result<PathBuf, String> {
+        info!("下载版本 {} 的客户端JAR (目标目录: {})...", version_json.id, dest_version_id);
 
         let versions_dir = self.versions_dir();
-        let version_id_str = version_json.id.clone();
+        let version_id_str = dest_version_id.to_string();
         let jar_path = versions_dir.join(&version_id_str).join(format!("{}.jar", version_id_str));
 
         tokio::task::spawn_blocking({

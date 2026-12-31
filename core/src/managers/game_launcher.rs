@@ -620,10 +620,27 @@ pub struct GameLauncher {
     cancel_flag: Arc<TokioRwLock<Option<Arc<AtomicBool>>>>,
 }
 
+fn format_argfile_content(all_args: &[String]) -> String {
+    let mut content = String::new();
+    for arg in all_args {
+        if arg.contains(' ') || arg.contains('\t') || arg.contains('"') {
+            let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
+            content.push('"');
+            content.push_str(&escaped);
+            content.push('"');
+        } else {
+            content.push_str(arg);
+        }
+        content.push('\n');
+    }
+    content
+}
+
 impl GameLauncher {
     pub fn new(base_path: PathBuf) -> Self {
         let java_dir = base_path.join("java");
         std::fs::create_dir_all(&java_dir).ok();
+        Self::cleanup_legacy_argfiles(&base_path);
         let java_downloader = Arc::new(JavaDownloader::new(base_path.clone()));
         let downloader = Arc::new(MinecraftDownloader::new(base_path.clone()));
 
@@ -634,6 +651,58 @@ impl GameLauncher {
             downloader,
             progress_callback: Arc::new(ArcSwapOption::empty()),
             cancel_flag: Arc::new(TokioRwLock::new(None)),
+        }
+    }
+
+    fn cleanup_legacy_argfiles(base_path: &std::path::Path) {
+        let mut roots = vec![base_path.join(".minecraft")];
+        if let Ok(entries) = std::fs::read_dir(base_path) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    roots.push(p);
+                }
+            }
+        }
+        for root in roots {
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with("launcher_args") && name.ends_with(".txt") {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+            let now = std::time::SystemTime::now();
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with("zty-launch-") && name.ends_with(".args.txt") {
+                    let stale = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .map(|t| {
+                            now.duration_since(t)
+                                .map(|d| d.as_secs() > 3600)
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                    if stale {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
+            }
         }
     }
 
@@ -1304,7 +1373,8 @@ impl GameLauncher {
     }
 
     pub fn get_recommended_java_version(mc_version: &str) -> u32 {
-        let lower = mc_version.to_lowercase();
+        let display_id = crate::utils::version_display_id(mc_version);
+        let lower = display_id.to_lowercase();
 
         // Bug L-17 修复: 合并快照版本判断逻辑，消除重复代码
         // 统一判断是否为快照版本（包含 pre/rc/snapshot 或周版格式如 24w14a）
@@ -1329,7 +1399,7 @@ impl GameLauncher {
             return 21;
         }
 
-        let parts: Vec<&str> = mc_version.split('.').collect();
+        let parts: Vec<&str> = display_id.split('.').collect();
         if parts.is_empty() {
             return 17;
         }
@@ -1407,7 +1477,8 @@ impl GameLauncher {
     /// (ResolutionException: Module minecraft contains package com.mojang.blaze3d.systems)
     pub fn get_max_java_version(version_id: &str) -> Option<u32> {
         // 仅对模组加载器版本限制 Java 上限 (version_id 形如 "1.20.1-forge")
-        let lower = version_id.to_lowercase();
+        let display_id = crate::utils::version_display_id(version_id);
+        let lower = display_id.to_lowercase();
 
         // 提取加载器类型
         let loader = if lower.ends_with("-forge") {
@@ -3233,8 +3304,9 @@ impl GameLauncher {
                 details: Some(format!("已下载 {:.1} / {:.1} MB", downloaded as f64 / 1_048_576.0, total as f64 / 1_048_576.0)),
             });
         };
-        let jar_download = downloader.download_version_jar_with_cancel(
+        let jar_download = downloader.download_version_jar_to_with_cancel(
             &version_json,
+            &version_id_for_download,
             Some(&jar_progress),
             preparation_cancel.clone(),
         );
@@ -4100,7 +4172,32 @@ impl GameLauncher {
                 info!("JVM[{:02}]: {}", i, arg);
             }
         }
+        const SENSITIVE_GAME_ARGS: &[&str] = &[
+            "--accessToken",
+            "--clientId",
+            "--xuid",
+            "--session",
+            "--refreshToken",
+            "--authSession",
+        ];
+        let mut redact_next = false;
         for (i, arg) in game_args.iter().enumerate() {
+            if redact_next {
+                debug!("Game[{:02}]: <redacted>", i);
+                redact_next = false;
+                continue;
+            }
+            if SENSITIVE_GAME_ARGS.contains(&arg.as_str()) {
+                debug!("Game[{:02}]: {} <redacted>", i, arg);
+                redact_next = true;
+                continue;
+            }
+            if let Some((key, _)) = arg.split_once('=') {
+                if SENSITIVE_GAME_ARGS.contains(&key) {
+                    debug!("Game[{:02}]: {}=<redacted>", i, key);
+                    continue;
+                }
+            }
             debug!("Game[{:02}]: {}", i, arg);
         }
         info!("总启动参数: JVM {} 个, 游戏 {} 个", jvm_args.len(), game_args.len());
@@ -4474,47 +4571,48 @@ impl GameLauncher {
               total_arg_len, program_len, args_len, separator_count, quote_overhead, javaw_path.exists());
 
         let use_argfile = total_arg_len > CMDLINE_LIMIT;
+        let mut argfile_to_cleanup: Option<std::path::PathBuf> = None;
+        let legacy_argfile = game_dir.join("launcher_args.txt");
+        if legacy_argfile.is_file() {
+            let _ = std::fs::remove_file(&legacy_argfile);
+        }
 
         if use_argfile {
             // 创建 argfile，将所有参数写入
             // Bug L-11 修复(方案B): 遵循 Java argfile 规范的正确转义.
             // 反斜杠仅在后面跟着 " 或 \ 时才需要转义, 避免损坏 Windows 路径.
             // 参考 Java 官方文档的 @argfile 格式规范.
-            let argfile_path = game_dir.join("launcher_args.txt");
-            let mut file_content = String::new();
-            for arg in &all_args {
-                // @file 中参数直接写入行，空格会被视为参数边界
-                // 如果参数本身包含空格，用双引号包围
-                if arg.contains(' ') || arg.contains('\t') || arg.contains('"') {
-                    // Bug L-11 修复: 仅转义引号前的反斜杠和引号本身
-                    // 不盲目将所有 \ 替换为 \\, 这会损坏正常的 Windows 路径
-                    let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
-                    file_content.push('"');
-                    file_content.push_str(&escaped);
-                    // Bug L-11 修复: 如果参数以反斜杠结尾, 需要额外转义 (防止闭合引号被转义)
-                    if arg.ends_with('\\') {
-                        file_content.push('\\');
-                        file_content.push('\\');
-                    }
-                    file_content.push('"');
-                } else {
-                    file_content.push_str(arg);
+            let argfile_path = std::env::temp_dir().join(format!(
+                "zty-launch-{}.args.txt",
+                uuid::Uuid::new_v4().simple()
+            ));
+            let file_content = format_argfile_content(&all_args);
+            let write_result = (|| -> std::io::Result<()> {
+                use std::io::Write;
+                let mut opts = std::fs::OpenOptions::new();
+                opts.write(true).create_new(true);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    opts.custom_flags(0x80);
                 }
-                file_content.push('\n');
-            }
-            
-            if let Err(e) = std::fs::write(&argfile_path, &file_content) {
-                warn!("写入 argfile 失败: {}，回退到直接传递参数", e);
-                command.args(&all_args);
-            } else {
-                info!("使用 @argfile 方式启动（参数过长）: {}", argfile_path.display());
-                info!("argfile 内容预览（前10行）:");
-                for (i, line) in file_content.lines().take(10).enumerate() {
-                    info!("  [{}]: {}", i, line);
+                let mut f = opts.open(&argfile_path)?;
+                f.write_all(file_content.as_bytes())?;
+                f.flush()
+            })();
+            match write_result {
+                Ok(()) => {
+                    info!("使用 @argfile 方式启动（参数过长）");
+                    // 使用绝对路径的 @file 引用
+                    let argfile_str = argfile_path.to_string_lossy().into_owned();
+                    command.arg(format!("@{}", argfile_str));
+                    argfile_to_cleanup = Some(argfile_path);
                 }
-                // 使用绝对路径的 @file 引用
-                let argfile_str = argfile_path.to_string_lossy().into_owned();
-                command.arg(format!("@{}", argfile_str));
+                Err(e) => {
+                    warn!("写入 argfile 失败: {}，回退到直接传递参数", e);
+                    let _ = std::fs::remove_file(&argfile_path);
+                    command.args(&all_args);
+                }
             }
         } else {
             info!("使用直接参数方式启动（{} bytes，未超限制）", total_arg_len);
@@ -4527,8 +4625,19 @@ impl GameLauncher {
         command.stderr(std::process::Stdio::from(log_file));
 
         let mut child = match command.spawn() {
-            Ok(c) => c,
+            Ok(c) => {
+                if let Some(path) = argfile_to_cleanup.take() {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        let _ = std::fs::remove_file(&path);
+                    });
+                }
+                c
+            }
             Err(e) => {
+                if let Some(path) = argfile_to_cleanup.take() {
+                    let _ = std::fs::remove_file(&path);
+                }
                 error!("启动游戏失败: {} (OS错误: {})", e, e.kind());
                 error!("  Java 路径: {:?} (存在: {})", javaw_path, javaw_path.exists());
                 error!("  工作目录: {:?} (存在: {})", game_data_dir, game_data_dir.exists());
@@ -4981,5 +5090,44 @@ mod launch_preparation_tests {
             result.as_ref().is_err_and(|error| error.contains("取消")),
             "expected cached version files to be accepted and launch to reach cancellation checkpoint, got {result:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod argfile_format_tests {
+    use super::format_argfile_content;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn plain_args_are_one_per_line() {
+        let out = format_argfile_content(&args(&["--version", "1.20.1"]));
+        assert_eq!(out, "--version\n1.20.1\n");
+    }
+
+    #[test]
+    fn paths_with_spaces_are_quoted_and_backslashes_escaped() {
+        let out = format_argfile_content(&args(&["--gameDir", r"C:\My Games\MC"]));
+        assert_eq!(out, "--gameDir\n\"C:\\\\My Games\\\\MC\"\n");
+    }
+
+    #[test]
+    fn quotes_inside_args_are_escaped() {
+        let out = format_argfile_content(&args(&[r#"-Dname="hello world""#]));
+        assert_eq!(out, "\"-Dname=\\\"hello world\\\"\"\n");
+    }
+
+    #[test]
+    fn trailing_backslash_stays_escaped_before_closing_quote() {
+        let out = format_argfile_content(&args(&[r"C:\dir with space\\"]));
+        assert_eq!(out, "\"C:\\\\dir with space\\\\\\\\\"\n");
+    }
+
+    #[test]
+    fn tabs_force_quoting() {
+        let out = format_argfile_content(&args(&["a\tb"]));
+        assert_eq!(out, "\"a\tb\"\n");
     }
 }

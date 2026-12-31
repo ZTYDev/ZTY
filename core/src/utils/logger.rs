@@ -385,6 +385,12 @@ struct LogDesensitizer {
     json_field_pattern: Regex,
     /// S-16 修复: Authorization header
     auth_header_pattern: Regex,
+    /// 命令行参数中的敏感值 (空格分隔)
+    cli_secret_pattern: Regex,
+    /// 命令行参数中的敏感值 (等号分隔)
+    cli_secret_eq_pattern: Regex,
+    /// 常见的 token 字段名 (空格/等号/冒号分隔)
+    token_field_pattern: Regex,
 }
 
 impl LogDesensitizer {
@@ -397,6 +403,9 @@ impl LogDesensitizer {
             bearer_pattern: Regex::new(r"(?i)(Bearer\s+)([A-Za-z0-9\-_\.=]+)").unwrap(),
             json_field_pattern: Regex::new(r#"(?i)("(?:password|passwd|pwd|secret|token|api_key)"\s*:\s*")([^"]+)(")"#).unwrap(),
             auth_header_pattern: Regex::new(r"(?i)(Authorization:\s*)(\S+)").unwrap(),
+            cli_secret_pattern: Regex::new(r#"(?i)(--(?:accessToken|refreshToken|authSession|session|clientId|xuid))\s+("[^"]*"|\S+)"#).unwrap(),
+            cli_secret_eq_pattern: Regex::new(r#"(?i)(--(?:accessToken|refreshToken|authSession|session|clientId|xuid)=)("[^"]*"|\S+)"#).unwrap(),
+            token_field_pattern: Regex::new(r#"(?i)\b((?:access|refresh|auth|session|id)_?token)\b\s*[:= ]\s*["']?[^\s"',;}]+["']?"#).unwrap(),
         }
     }
 
@@ -419,6 +428,13 @@ impl LogDesensitizer {
         result = self.json_field_pattern.replace_all(&result, "${1}***${3}").to_string();
         // S-16 修复: Authorization header 脱敏
         result = self.auth_header_pattern.replace_all(&result, "${1}***").to_string();
+        result = self.cli_secret_pattern.replace_all(&result, |caps: &regex::Captures| {
+            format!("{} [REDACTED]", &caps[1])
+        }).to_string();
+        result = self.cli_secret_eq_pattern.replace_all(&result, "${1}[REDACTED]").to_string();
+        result = self.token_field_pattern.replace_all(&result, |caps: &regex::Captures| {
+            format!("{}: [REDACTED]", &caps[1])
+        }).to_string();
         result
     }
 }

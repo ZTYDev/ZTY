@@ -45,7 +45,7 @@ Zest To You（简称 ZTY）是一款面向 Windows 的 Minecraft 启动器。界
 
 除了装版本、登账号、开游戏这条主线，它还塞了一些平时要另开软件才能做的事：模组与整合包管理、皮肤 3D 预览、存档备份、悬浮工具箱、内置 AI 助手，以及一个自己写的 P2P 联机模块。
 
-- **当前版本**：3.9.0
+- **当前版本**：3.9.6
 - **应用标识**：`com.zty.launcher`
 - **许可**：[MIT](LICENSE)
 
@@ -207,7 +207,7 @@ Zest To You/
 │   │   │   ├── forge_installer/    # Forge / NeoForge processors 安装
 │   │   │   ├── mod_platform/       # Modrinth / CurseForge
 │   │   │   ├── netplay/            # ZTY-Link：打洞、信令、隧道、中继
-│   │   │   ├── minecraft_launcher/ # 拼命令行、JVM 参数、进程管理
+│   │   │   ├── game_launcher.rs # 拼命令行、JVM 参数、进程管理
 │   │   │   ├── process/            # 进程监控与资源采样
 │   │   │   ├── blueprint/          # 蓝图（.litematic 等）解析
 │   │   │   ├── mcp/                # 内置 AI 助手的 MCP 工具

@@ -75,22 +75,90 @@ fn config_path() -> std::path::PathBuf {
     frp_dir().join("config.json")
 }
 
+fn mask_secret(secret: &str) -> String {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 4 {
+        return "****".to_string();
+    }
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("****{}", tail)
+}
+
+fn is_masked_secret(value: &str) -> bool {
+    value.trim_start().starts_with("****")
+}
+
+fn validate_tunnel_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64 {
+        return Err("隧道 ID 不合法".to_string());
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("隧道 ID 只允许字母、数字、- 和 _".to_string());
+    }
+    Ok(())
+}
+
+fn decrypt_secret_or_empty(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    crate::managers::database::secret::decrypt_token_auto(value).unwrap_or_default()
+}
+
 fn load_config() -> FrpConfig {
     let path = config_path();
     if !path.exists() {
         return FrpConfig::default();
     }
-    std::fs::read_to_string(&path)
+    let mut config = std::fs::read_to_string(&path)
         .ok()
         .and_then(|text| serde_json::from_str::<FrpConfig>(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    config.openfrp_token = decrypt_secret_or_empty(&config.openfrp_token);
+    for tunnel in &mut config.tunnels {
+        tunnel.token = decrypt_secret_or_empty(&tunnel.token);
+    }
+    config
 }
 
 fn save_config_file(config: &FrpConfig) -> Result<(), String> {
+    use crate::managers::database::secret::encrypt_token_auto;
     let dir = frp_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建 FRP 目录失败: {}", e))?;
-    let text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
-    std::fs::write(config_path(), text).map_err(|e| format!("保存 FRP 配置失败: {}", e))
+    for tunnel in &config.tunnels {
+        validate_tunnel_id(&tunnel.id)?;
+    }
+    let mut stored = config.clone();
+    if !stored.openfrp_token.trim().is_empty() {
+        let encrypted = encrypt_token_auto(stored.openfrp_token.trim())?;
+        if encrypted.starts_with("v1:") {
+            stored.openfrp_token = encrypted;
+        }
+    }
+    for tunnel in &mut stored.tunnels {
+        if !tunnel.token.trim().is_empty() {
+            let encrypted = encrypt_token_auto(tunnel.token.trim())?;
+            if encrypted.starts_with("v1:") {
+                tunnel.token = encrypted;
+            }
+        }
+    }
+    let text = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
+    let path = config_path();
+    crate::utils::atomic_write(&path, text.as_bytes()).map_err(|e| format!("保存 FRP 配置失败: {}", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 // ==================== 运行时状态 ====================
@@ -116,11 +184,37 @@ pub struct TunnelStatus {
 
 #[tauri::command]
 pub fn frp_get_config() -> FrpConfig {
-    load_config()
+    let mut config = load_config();
+    config.openfrp_token = mask_secret(&config.openfrp_token);
+    for tunnel in &mut config.tunnels {
+        tunnel.token = mask_secret(&tunnel.token);
+    }
+    config
 }
 
 #[tauri::command]
-pub fn frp_save_config(config: FrpConfig) -> Result<(), String> {
+pub fn frp_save_config(mut config: FrpConfig) -> Result<(), String> {
+    let stored = load_config();
+    let incoming_openfrp = config.openfrp_token.trim().to_string();
+    if incoming_openfrp.is_empty() || is_masked_secret(&incoming_openfrp) {
+        config.openfrp_token = stored.openfrp_token;
+    } else {
+        config.openfrp_token = incoming_openfrp;
+    }
+    for tunnel in &mut config.tunnels {
+        validate_tunnel_id(&tunnel.id)?;
+        let incoming_token = tunnel.token.trim().to_string();
+        if incoming_token.is_empty() || is_masked_secret(&incoming_token) {
+            tunnel.token = stored
+                .tunnels
+                .iter()
+                .find(|t| t.id == tunnel.id)
+                .map(|t| t.token.clone())
+                .unwrap_or_default();
+        } else {
+            tunnel.token = incoming_token;
+        }
+    }
     save_config_file(&config)
 }
 
@@ -140,6 +234,7 @@ pub async fn frp_start_tunnel(
     state: State<'_, Arc<FrpState>>,
     tunnel_id: String,
 ) -> Result<(), String> {
+    validate_tunnel_id(&tunnel_id)?;
     let config = load_config();
     let tunnel = config
         .tunnels
@@ -165,6 +260,10 @@ pub async fn frp_start_tunnel(
 
     let work_dir = frp_instance_dir(&tunnel_id);
     std::fs::create_dir_all(&work_dir).map_err(|e| format!("创建隧道目录失败: {}", e))?;
+    let legacy_toml = work_dir.join("frpc.toml");
+    if legacy_toml.is_file() {
+        let _ = std::fs::remove_file(&legacy_toml);
+    }
 
     let runtime = if tunnel.mode == "openfrp" {
         if config.openfrp_token.trim().is_empty() {
@@ -220,21 +319,44 @@ pub async fn frp_start_tunnel(
             tunnel.use_tls,
             tunnel.compression,
         );
-        std::fs::write(work_dir.join("frpc.toml"), toml_text)
-            .map_err(|e| format!("写入 frpc.toml 失败: {}", e))?;
-        let args = vec!["-c".to_string(), "frpc.toml".to_string()];
-        frp_client::spawn_frpc(
+        let config_file = frp_client::write_private_frpc_config(&toml_text)?;
+        let args = vec![
+            "-c".to_string(),
+            config_file.to_string_lossy().into_owned(),
+        ];
+        match frp_client::spawn_frpc(
             &app_handle,
             &exe,
             &args,
             &work_dir,
             FRP_LOG_EVENT,
             serde_json::json!({ "tunnel_id": tunnel.id }),
-        )?
+        ) {
+            Ok(mut rt) => {
+                rt.config_path = Some(config_file);
+                rt
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&config_file);
+                return Err(e);
+            }
+        }
     };
 
     state.runtimes.lock().await.insert(tunnel_id, runtime);
     Ok(())
+}
+
+fn cleanup_runtime_files(runtime: &FrpRuntime, tunnel_id: &str) {
+    if let Some(path) = &runtime.config_path {
+        let _ = std::fs::remove_file(path);
+    }
+    if validate_tunnel_id(tunnel_id).is_ok() {
+        let legacy = frp_instance_dir(tunnel_id).join("frpc.toml");
+        if legacy.is_file() {
+            let _ = std::fs::remove_file(&legacy);
+        }
+    }
 }
 
 #[tauri::command]
@@ -242,9 +364,24 @@ pub async fn frp_stop_tunnel(
     state: State<'_, Arc<FrpState>>,
     tunnel_id: String,
 ) -> Result<bool, String> {
-    let mut runtimes = state.runtimes.lock().await;
-    if let Some(mut runtime) = runtimes.remove(&tunnel_id) {
+    validate_tunnel_id(&tunnel_id)?;
+    let removed = {
+        let mut runtimes = state.runtimes.lock().await;
+        runtimes.remove(&tunnel_id)
+    };
+    if let Some(mut runtime) = removed {
         let _ = runtime.child.start_kill();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            runtime.child.wait(),
+        )
+        .await;
+        cleanup_runtime_files(&runtime, &tunnel_id);
+    } else {
+        let legacy = frp_instance_dir(&tunnel_id).join("frpc.toml");
+        if legacy.is_file() {
+            let _ = std::fs::remove_file(&legacy);
+        }
     }
     Ok(true)
 }
@@ -253,14 +390,24 @@ pub async fn frp_stop_tunnel(
 pub async fn frp_get_status(state: State<'_, Arc<FrpState>>) -> Result<Vec<TunnelStatus>, String> {
     let mut runtimes = state.runtimes.lock().await;
     let mut result = Vec::new();
+    let mut stopped: Vec<String> = Vec::new();
     runtimes.retain(|id, runtime| {
         let running = runtime.child.try_wait().ok().flatten().is_none();
         result.push(TunnelStatus {
             id: id.clone(),
             running,
         });
+        if !running {
+            stopped.push(id.clone());
+        }
         running
     });
+    for id in stopped {
+        let legacy = frp_instance_dir(&id).join("frpc.toml");
+        if legacy.is_file() {
+            let _ = std::fs::remove_file(&legacy);
+        }
+    }
     Ok(result)
 }
 
@@ -269,6 +416,7 @@ pub async fn frp_get_logs(
     state: State<'_, Arc<FrpState>>,
     tunnel_id: String,
 ) -> Result<Vec<String>, String> {
+    validate_tunnel_id(&tunnel_id)?;
     let runtimes = state.runtimes.lock().await;
     Ok(runtimes
         .get(&tunnel_id)
@@ -279,7 +427,10 @@ pub async fn frp_get_logs(
 #[tauri::command]
 pub fn frp_open_dir(tunnel_id: Option<String>) -> Result<(), String> {
     let dir = match tunnel_id {
-        Some(id) if !id.is_empty() => frp_instance_dir(&id),
+        Some(id) if !id.is_empty() => {
+            validate_tunnel_id(&id)?;
+            frp_instance_dir(&id)
+        }
         _ => frp_dir(),
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建目录失败: {}", e))?;
@@ -341,13 +492,19 @@ fn openfrp_client() -> Result<reqwest::Client, String> {
 
 #[tauri::command]
 pub async fn openfrp_verify_token(token: String) -> Result<OpenFrpUser, String> {
-    if token.trim().is_empty() {
+    let trimmed = token.trim().to_string();
+    let resolved = if trimmed.is_empty() || is_masked_secret(&trimmed) {
+        load_config().openfrp_token.trim().to_string()
+    } else {
+        trimmed
+    };
+    if resolved.is_empty() {
         return Err("请填写 OpenFrp 访问令牌".to_string());
     }
     let client = openfrp_client()?;
     let resp = client
         .post("https://api.openfrp.net/frp/api/getUserInfo")
-        .header("Authorization", token.trim())
+        .header("Authorization", resolved)
         .send()
         .await
         .map_err(|e| format!("请求 OpenFrp 失败: {}", e))?;
@@ -381,13 +538,19 @@ pub async fn openfrp_verify_token(token: String) -> Result<OpenFrpUser, String> 
 
 #[tauri::command]
 pub async fn openfrp_list_proxies(token: String) -> Result<Vec<OpenFrpProxy>, String> {
-    if token.trim().is_empty() {
+    let trimmed = token.trim().to_string();
+    let resolved = if trimmed.is_empty() || is_masked_secret(&trimmed) {
+        load_config().openfrp_token.trim().to_string()
+    } else {
+        trimmed
+    };
+    if resolved.is_empty() {
         return Err("请填写 OpenFrp 访问令牌".to_string());
     }
     let client = openfrp_client()?;
     let resp = client
         .post("https://api.openfrp.net/frp/api/getUserProxies")
-        .header("Authorization", token.trim())
+        .header("Authorization", resolved)
         .send()
         .await
         .map_err(|e| format!("请求 OpenFrp 失败: {}", e))?;

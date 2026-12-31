@@ -896,31 +896,34 @@ impl ModLoaderManager {
                 request.loader.as_str()
             )
         });
+        crate::utils::validate_version_id(&version_id)?;
+        // 本地目录名可能带时间戳后缀, 拉取加载器 profile 必须用真实游戏版本号
+        let profile_mc_version = crate::utils::version_display_id(&request.minecraft_version);
 
         let mut profile_json = match request.loader {
             ModLoaderType::Fabric => {
                 self.fetch_fabric_profile_json(
-                    &request.minecraft_version,
+                    &profile_mc_version,
                     &request.loader_version,
                 )
                 .await?
             }
             ModLoaderType::Quilt => {
                 self.fetch_quilt_profile_json(
-                    &request.minecraft_version,
+                    &profile_mc_version,
                     &request.loader_version,
                 )
                 .await?
             }
             ModLoaderType::Forge => {
                 self.fetch_forge_version_json(
-                    &request.minecraft_version,
+                    &profile_mc_version,
                     &request.loader_version,
                 )
                 .await?
             }
             ModLoaderType::NeoForge => {
-                self.fetch_neoforge_version_json(&request.minecraft_version, &request.loader_version)
+                self.fetch_neoforge_version_json(&profile_mc_version, &request.loader_version)
                     .await?
             }
         };

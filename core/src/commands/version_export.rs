@@ -155,6 +155,7 @@ pub async fn export_version(
     isolated: Option<bool>,
     display_name: Option<String>,
 ) -> Result<String, String> {
+    crate::utils::validate_version_id(&version_id)?;
     let game_dir = resolve_game_dir(&config_state)?;
     let isolated = isolated.unwrap_or_else(|| read_isolation(&db_state, &version_id));
 
@@ -253,6 +254,7 @@ fn read_manifest(archive: &mut zip::ZipArchive<File>) -> Result<VersionExportMan
     if manifest.version_id.trim().is_empty() {
         return Err("manifest.json 中的 version_id 为空".to_string());
     }
+    crate::utils::validate_version_id(&manifest.version_id)?;
     Ok(manifest)
 }
 

@@ -13,6 +13,7 @@ pub struct UpdateAsset {
     pub name: String,
     pub url: String,
     pub size: u64,
+    pub digest: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -91,7 +92,7 @@ pub async fn check_launcher_update(
     }
 
     // 只接受 owner/repo, 防止被写入任意 URL
-    if !repo.contains('/') || repo.contains(char::is_whitespace) {
+    if !is_valid_repo(&repo) {
         return Err("更新源格式应为 owner/repo".to_string());
     }
 
@@ -153,7 +154,11 @@ pub async fn check_launcher_update(
                     let name = asset.get("name")?.as_str()?.to_string();
                     let url = asset.get("browser_download_url")?.as_str()?.to_string();
                     let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                    Some(UpdateAsset { name, url, size })
+                    let digest = asset
+                        .get("digest")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    Some(UpdateAsset { name, url, size, digest })
                 })
                 .collect()
         })
@@ -186,6 +191,42 @@ pub async fn check_launcher_update(
     })
 }
 
+fn is_valid_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(owner), Some(name), None) => {
+            !owner.is_empty()
+                && !name.is_empty()
+                && owner
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        }
+        _ => false,
+    }
+}
+
+const UPDATE_ALLOWED_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+];
+
+fn is_allowed_update_url(url: &url::Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    match url.host_str() {
+        Some(host) => UPDATE_ALLOWED_HOSTS
+            .iter()
+            .any(|allowed| host.eq_ignore_ascii_case(allowed)),
+        None => false,
+    }
+}
+
 /// 下载更新安装包到下载目录, 返回保存路径。
 ///
 /// 由用户显式点击触发; 不会自动执行安装包。
@@ -193,45 +234,163 @@ pub async fn check_launcher_update(
 pub async fn download_launcher_update(
     url: String,
     file_name: String,
+    expected_sha256: Option<String>,
+    expected_size: Option<u64>,
 ) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err("下载地址必须是 HTTPS".to_string());
+    use futures_util::StreamExt;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    const MAX_UPDATE_BYTES: u64 = 300 * 1024 * 1024;
+
+    let parsed = url::Url::parse(&url).map_err(|_| "下载地址格式无效".to_string())?;
+    if !is_allowed_update_url(&parsed) {
+        return Err("下载地址必须来自 GitHub 官方发布域名 (HTTPS)".to_string());
     }
-    let safe_name = file_name.replace(
-        |c: char| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'),
-        "_",
-    );
-    if safe_name.trim().is_empty() {
-        return Err("安装包文件名不合法".to_string());
+    crate::utils::validate_file_name(&file_name)?;
+    let lower_name = file_name.to_ascii_lowercase();
+    if !(lower_name.ends_with(".exe") || lower_name.ends_with(".msi")) {
+        return Err("安装包文件名只允许 .exe 或 .msi 后缀".to_string());
+    }
+    let expected_digest = expected_sha256
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| {
+            s.strip_prefix("sha256:")
+                .map(|v| v.to_string())
+                .unwrap_or(s)
+        })
+        .filter(|s| !s.is_empty());
+    if let Some(digest) = &expected_digest {
+        if digest.len() != 64 || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("更新包 SHA-256 摘要格式无效".to_string());
+        }
     }
 
     let download_dir = crate::utils::get_app_base_dir().join("downloads");
     tokio::fs::create_dir_all(&download_dir)
         .await
         .map_err(|e| format!("创建下载目录失败: {}", e))?;
-    let target = download_dir.join(&safe_name);
+    let canonical_download_dir = download_dir
+        .canonicalize()
+        .map_err(|e| format!("下载目录不可用: {}", e))?;
+    let target = canonical_download_dir.join(&file_name);
+    if target.parent() != Some(canonical_download_dir.as_path()) {
+        return Err("安装包文件名不合法".to_string());
+    }
+    let tmp_target = canonical_download_dir.join(format!("{}.part", &file_name));
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(600))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败: {}", e))?;
-    let response = client
-        .get(&url)
-        .header("User-Agent", "ZTY-Launcher")
-        .send()
-        .await
-        .map_err(|e| format!("下载更新失败: {}", e))?;
+
+    let mut current_url = parsed.clone();
+    let mut response = None;
+    for _ in 0..6 {
+        let resp = client
+            .get(current_url.clone())
+            .header("User-Agent", "ZTY-Launcher")
+            .header("Accept", "application/octet-stream")
+            .send()
+            .await
+            .map_err(|e| format!("下载更新失败: {}", e))?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let location = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| "更新地址重定向缺少 Location".to_string())?;
+            let next = current_url
+                .join(location)
+                .map_err(|_| "更新地址重定向目标无效".to_string())?;
+            if !is_allowed_update_url(&next) {
+                return Err(format!(
+                    "更新地址重定向到不允许的域名: {}",
+                    next.host_str().unwrap_or("unknown")
+                ));
+            }
+            current_url = next;
+            continue;
+        }
+        response = Some(resp);
+        break;
+    }
+    let response = response.ok_or_else(|| "更新地址重定向次数过多".to_string())?;
     if !response.status().is_success() {
         return Err(format!("下载更新返回 HTTP {}", response.status()));
     }
+    if let Some(len) = response.content_length() {
+        if len > MAX_UPDATE_BYTES {
+            return Err(format!(
+                "更新包过大 ({} 字节)，超过 300 MB 上限",
+                len
+            ));
+        }
+        if let Some(expected) = expected_size {
+            if expected > 0 && len != expected {
+                return Err(format!(
+                    "更新包大小不一致: 期望 {} 字节，实际 {} 字节",
+                    expected, len
+                ));
+            }
+        }
+    }
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("读取更新文件失败: {}", e))?;
-    tokio::fs::write(&target, &bytes)
-        .await
-        .map_err(|e| format!("保存更新文件失败: {}", e))?;
+    let mut file =
+        std::fs::File::create(&tmp_target).map_err(|e| format!("创建更新文件失败: {}", e))?;
+    let mut stream = response.bytes_stream();
+    let mut hasher = Sha256::new();
+    let mut written: u64 = 0;
+    let write_result: Result<(), String> = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("读取更新文件失败: {}", e))?;
+            written += chunk.len() as u64;
+            if written > MAX_UPDATE_BYTES {
+                return Err("更新包过大，超过 300 MB 上限".to_string());
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk)
+                .map_err(|e| format!("保存更新文件失败: {}", e))?;
+        }
+        file.flush().map_err(|e| format!("保存更新文件失败: {}", e))?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = write_result {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_target);
+        return Err(e);
+    }
+    let actual_sha256: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect();
+    if let Some(expected) = &expected_size {
+        if *expected > 0 && written != *expected {
+            let _ = std::fs::remove_file(&tmp_target);
+            return Err(format!(
+                "更新包大小校验失败: 期望 {} 字节，实际 {} 字节",
+                expected, written
+            ));
+        }
+    }
+    if let Some(digest) = &expected_digest {
+        if &actual_sha256 != digest {
+            let _ = std::fs::remove_file(&tmp_target);
+            return Err("更新包 SHA-256 校验失败，已删除临时文件".to_string());
+        }
+    }
+    if target.exists() {
+        let _ = std::fs::remove_file(&target);
+    }
+    std::fs::rename(&tmp_target, &target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_target);
+        format!("保存更新文件失败: {}", e)
+    })?;
 
     warn!("更新安装包已保存: {:?}", target);
     Ok(target.to_string_lossy().into_owned())

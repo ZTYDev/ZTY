@@ -7,6 +7,13 @@ use tokio::net::TcpListener;
 
 use crate::managers::mcp::server;
 use crate::managers::mcp::{McpState, McpStatus, RunningServer};
+use rand::RngCore;
+
+fn generate_token() -> String {
+    let mut bytes = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
 
 /// 启动 MCP 服务器
 #[command]
@@ -16,13 +23,24 @@ pub async fn mcp_start(
     port: u16,
     allow_lan: bool,
     token: String,
+    allow_write: Option<bool>,
 ) -> Result<McpStatus, String> {
     if port < 1024 {
         return Err("端口需大于等于 1024".to_string());
     }
-    if allow_lan && token.trim().is_empty() {
-        return Err("开启局域网访问时必须设置访问令牌".to_string());
+    let provided = token.trim().to_string();
+    if provided.len() > 256 {
+        return Err("访问令牌过长".to_string());
     }
+    if !provided.is_empty() && provided.len() < 16 {
+        return Err("访问令牌长度至少为 16 个字符".to_string());
+    }
+    let effective_token = if provided.is_empty() {
+        generate_token()
+    } else {
+        provided
+    };
+    let allow_write = allow_write.unwrap_or(false);
 
     let was_running = state.is_running();
     state.stop();
@@ -43,12 +61,14 @@ pub async fn mcp_start(
 
     let session_id = uuid::Uuid::new_v4().to_string();
     let pending = state.pending.clone();
-    let token = token.trim().to_string();
 
     let handle = tokio::spawn(server::run(
         app,
         listener,
-        token,
+        effective_token.clone(),
+        port,
+        allow_lan,
+        allow_write,
         pending,
         session_id,
     ));
@@ -57,12 +77,15 @@ pub async fn mcp_start(
         handle,
         port,
         allow_lan,
+        allow_write,
+        token: effective_token,
     });
 
     tracing::info!(
-        "[MCP] 服务器已启动: {} (局域网: {})",
+        "[MCP] 服务器已启动: {} (局域网: {}, 写操作: {})",
         address,
-        allow_lan
+        allow_lan,
+        allow_write
     );
 
     Ok(McpStatus::from_state(state.inner()))

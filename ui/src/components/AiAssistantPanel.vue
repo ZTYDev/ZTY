@@ -61,7 +61,7 @@
             </div>
             <div v-else class="ai-msg-bubble assistant-bubble">
               <!-- 渲染 AI 文本，处理换行 -->
-              <span class="ai-msg-text" v-html="renderAiText(msg.content)"></span>
+              <span class="ai-msg-text">{{ msg.content }}</span>
               <!-- 解析动作标签并渲染交互组件 -->
               <div v-if="msg.action" class="ai-action-area">
                 <!-- ask 类型: 显示问题和选项按钮 -->
@@ -414,13 +414,6 @@ function parseAiAction(text: string): { cleanText: string; action: AiAction | nu
   const cleanText = text.replace(/<ai-action>[\s\S]*?<\/ai-action>/g, '').trim()
 
   return { cleanText, action }
-}
-
-/**
- * 渲染 AI 文本（换行转 br）
- */
-function renderAiText(text: string): string {
-  return text.replace(/\n/g, '<br/>')
 }
 
 /**
@@ -1067,6 +1060,8 @@ async function executeCommand(command: string, params: Record<string, any>): Pro
 
 .ai-msg-text {
   display: block;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 /* ============ 动作交互区域 ============ */

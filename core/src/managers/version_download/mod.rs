@@ -1835,6 +1835,23 @@ impl VersionDownloadManager {
         }
     }
 
+    pub fn is_active(&self, version_id: &str) -> bool {
+        let guard = self.downloads.lock().unwrap();
+        guard
+            .get(version_id)
+            .map(|p| {
+                matches!(
+                    p.status,
+                    DownloadStatus::Fetching
+                        | DownloadStatus::Downloading { .. }
+                        | DownloadStatus::Verifying
+                        | DownloadStatus::Extracting
+                        | DownloadStatus::Paused
+                )
+            })
+            .unwrap_or(false)
+    }
+
     /// 检查指定版本是否已被取消
     pub fn is_cancelled(&self, version_id: &str) -> bool {
         let guard = self.downloads.lock().unwrap();

@@ -68,5 +68,15 @@ if (-not ($hasTop -or $hasPkg)) {
 # 6) 覆盖原文件
 Move-Item -LiteralPath $tmp -Destination $p -Force
 $final = if ($hasTop) { $check.version } else { $check.package.version }
+
+$cargoToml = Join-Path (Split-Path -Parent $p) 'Cargo.toml'
+if (Test-Path -LiteralPath $cargoToml) {
+    $cargoRaw = Get-Content -LiteralPath $cargoToml -Raw -Encoding UTF8
+    $cargoNew = [regex]::Replace($cargoRaw, '(?m)^version\s*=\s*"[^"]*"', ('version = "' + $NewVersion + '"'), 1)
+    if ($cargoNew -ne $cargoRaw) {
+        [System.IO.File]::WriteAllText($cargoToml, $cargoNew, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
+
 Write-Host ('[OK] 版本号已更新为 ' + $final) -ForegroundColor Green
 exit 0

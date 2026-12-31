@@ -788,6 +788,7 @@ export interface LauncherUpdateAsset {
   name: string
   url: string
   size: number
+  digest?: string | null
 }
 
 export interface LauncherUpdateInfo {
@@ -819,9 +820,19 @@ export async function checkLauncherUpdate(): Promise<LauncherUpdateInfo> {
 }
 
 /** 下载更新安装包到 downloads 目录, 返回保存路径 */
-export async function downloadLauncherUpdate(url: string, fileName: string): Promise<string> {
+export async function downloadLauncherUpdate(
+  url: string,
+  fileName: string,
+  expectedSha256?: string | null,
+  expectedSize?: number | null
+): Promise<string> {
   if (!isTauriAvailable()) throw new Error('浏览器模式下无法下载更新')
-  return await invoke('download_launcher_update', { url, fileName })
+  return await invoke('download_launcher_update', {
+    url,
+    fileName,
+    expectedSha256: expectedSha256 ?? null,
+    expectedSize: expectedSize ?? null
+  })
 }
 
 /** 回声洞留言 */

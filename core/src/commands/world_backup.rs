@@ -6,6 +6,7 @@ use tauri::State;
 use tracing::info;
 
 use crate::commands::database::DatabaseAppState;
+use crate::utils::validate_instance_id;
 use crate::managers::world_backup::{
     backup_instance, ensure_backup_path, list_backups, saves_dir_for, world_name_from_file,
 };
@@ -43,6 +44,7 @@ pub async fn backup_worlds(
     instance_id: String,
     isolated: Option<bool>,
 ) -> Result<Vec<WorldBackupEntry>, String> {
+    validate_instance_id(&instance_id)?;
     let game_dir = resolve_game_dir(&config_state)?;
     let isolated = isolated.unwrap_or_else(|| read_isolation(&db_state, &instance_id));
     let limit = config_state
@@ -72,6 +74,7 @@ pub async fn backup_worlds(
 pub async fn list_world_backups(
     instance_id: String,
 ) -> Result<Vec<WorldBackupEntry>, String> {
+    validate_instance_id(&instance_id)?;
     tokio::task::spawn_blocking(move || Ok(list_backups(&instance_id)))
         .await
         .map_err(|error| format!("任务调度失败: {}", error))?
@@ -86,6 +89,7 @@ pub async fn restore_world_backup(
     isolated: Option<bool>,
     overwrite: bool,
 ) -> Result<String, String> {
+    validate_instance_id(&instance_id)?;
     let game_dir = resolve_game_dir(&config_state)?;
     let isolated = isolated.unwrap_or_else(|| read_isolation(&db_state, &instance_id));
 
@@ -153,6 +157,7 @@ pub async fn restore_world_backup(
 
 #[tauri::command]
 pub async fn delete_world_backup(instance_id: String, backup_path: String) -> Result<(), String> {
+    validate_instance_id(&instance_id)?;
     tokio::task::spawn_blocking(move || {
         let path = ensure_backup_path(&instance_id, &backup_path)?;
         std::fs::remove_file(&path).map_err(|error| format!("删除备份失败: {}", error))?;

@@ -393,38 +393,102 @@ impl VersionLaunchOverrides {
     }
 }
 
+fn resolve_pre_launch_script(
+    command: &str,
+    game_dir: &std::path::Path,
+    version_id: &str,
+) -> Result<std::path::PathBuf, String> {
+    let trimmed = command.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err("启动前命令为空".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '&' | '|' | ';' | '>' | '<' | '%' | '`' | '$'))
+    {
+        return Err("只支持填写脚本文件路径（.bat/.cmd/.sh），不支持直接填写 shell 命令".to_string());
+    }
+    let raw = std::path::Path::new(trimmed);
+    let candidate = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        game_dir.join(raw)
+    };
+    let ext = candidate
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let allowed_ext: &[&str] = if cfg!(windows) { &["bat", "cmd"] } else { &["sh"] };
+    if !allowed_ext.contains(&ext.as_str()) {
+        return Err(format!(
+            "只支持 {} 脚本文件",
+            allowed_ext.join("/")
+        ));
+    }
+    let mut roots = vec![game_dir.to_path_buf()];
+    if crate::utils::validate_version_id(version_id).is_ok() {
+        roots.push(crate::utils::instance_data_dir(version_id));
+    }
+    for root in &roots {
+        if let Ok(safe) = crate::utils::validate_path_within(root, &candidate) {
+            if safe.is_file() {
+                return Ok(safe);
+            }
+        }
+    }
+    Err(format!(
+        "脚本不存在或不在游戏目录/实例目录内: {}",
+        trimmed
+    ))
+}
+
+fn truncate_pre_launch_output(text: &str) -> String {
+    const MAX_CHARS: usize = 4000;
+    if text.chars().count() <= MAX_CHARS {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(MAX_CHARS).collect();
+    format!("{}...(输出过长已截断)", cut)
+}
+
 /// 执行版本设置里的「启动前命令」。
 ///
 /// 命令在游戏目录下执行, 输出写入日志。失败只记录警告, 不阻止启动:
 /// 一个可选的辅助脚本不该让玩家完全无法进游戏。
-fn run_pre_launch_command(command: &str, work_dir: &std::path::Path) {
+fn run_pre_launch_command(command: &str, game_dir: &std::path::Path, version_id: &str) {
+    let script = match resolve_pre_launch_script(command, game_dir, version_id) {
+        Ok(path) => path,
+        Err(e) => {
+            warn!("启动前命令已拒绝: {} ({})", command, e);
+            return;
+        }
+    };
     let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", command]);
-        c
+        std::process::Command::new(&script)
     } else {
         let mut c = std::process::Command::new("sh");
-        c.args(["-c", command]);
+        c.arg(&script);
         c
     };
-    cmd.current_dir(work_dir);
+    cmd.current_dir(game_dir);
 
-    info!("执行启动前命令: {} (工作目录: {:?})", command, work_dir);
+    info!("执行启动前脚本: {:?} (工作目录: {:?})", script, game_dir);
     match cmd.output() {
         Ok(out) => {
             if !out.status.success() {
-                warn!("启动前命令退出码非 0: {:?}", out.status.code());
+                warn!("启动前脚本退出码非 0: {:?}", out.status.code());
             }
             let stdout = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);
             if !stdout.trim().is_empty() {
-                info!("[pre-launch] {}", stdout.trim());
+                info!("[pre-launch] {}", truncate_pre_launch_output(stdout.trim()));
             }
             if !stderr.trim().is_empty() {
-                warn!("[pre-launch] {}", stderr.trim());
+                warn!("[pre-launch] {}", truncate_pre_launch_output(stderr.trim()));
             }
         }
-        Err(e) => warn!("启动前命令执行失败: {}", e),
+        Err(e) => warn!("启动前脚本执行失败: {}", e),
     }
 }
 
@@ -571,6 +635,7 @@ pub async fn launch_game_with_progress(
     fullscreen: bool,
     authlib_injector_args: Option<Vec<String>>,
 ) -> Result<LaunchOutcome, String> {
+    crate::utils::validate_version_id(&version_id)?;
     // Bug-003 修复：日志不再打印 access_token 明文
     // 仅记录脱敏后的摘要，避免日志泄露敏感凭据
     info!(
@@ -701,8 +766,9 @@ pub async fn launch_game_with_progress(
         let data_dir = crate::utils::get_app_base_dir();
         let work_dir =
             crate::utils::resolve_game_dir(&data_dir, &game_directory.to_string_lossy());
+        let version_id_for_script = version_id.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            run_pre_launch_command(&command, &work_dir);
+            run_pre_launch_command(&command, &work_dir, &version_id_for_script);
         })
         .await;
     }
@@ -815,6 +881,7 @@ pub async fn launch_game_with_java_choice(
     java_choice: String, // "auto_download" 或 "scan_system"
     authlib_injector_args: Option<Vec<String>>,
 ) -> Result<LaunchOutcome, String> {
+    crate::utils::validate_version_id(&version_id)?;
     info!(
         "继续启动游戏 (java_choice={}): version={}, user={}, access_token={}",
         java_choice,
@@ -937,8 +1004,9 @@ pub async fn launch_game_with_java_choice(
         let data_dir = crate::utils::get_app_base_dir();
         let work_dir =
             crate::utils::resolve_game_dir(&data_dir, &game_directory.to_string_lossy());
+        let version_id_for_script = version_id.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            run_pre_launch_command(&command, &work_dir);
+            run_pre_launch_command(&command, &work_dir, &version_id_for_script);
         })
         .await;
     }

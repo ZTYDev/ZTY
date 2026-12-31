@@ -23,10 +23,12 @@ const endpoint = computed(() => {
   return `http://127.0.0.1:${config.port}/mcp`
 })
 
+const effectiveToken = computed(() => status.value?.token || config.token.trim())
+
 const configSnippet = computed(() => {
   const headers: Record<string, string> = {}
-  if (config.token.trim()) {
-    headers.Authorization = `Bearer ${config.token.trim()}`
+  if (effectiveToken.value) {
+    headers.Authorization = `Bearer ${effectiveToken.value}`
   }
   const entry: Record<string, unknown> = { url: endpoint.value }
   if (Object.keys(headers).length) entry.headers = headers
@@ -54,10 +56,12 @@ async function applyConfig() {
     if (config.port < 1024 || config.port > 65535) {
       throw new Error('端口需在 1024 ~ 65535 之间')
     }
-    if (config.allowLan && !config.token.trim()) {
-      throw new Error('开启局域网访问时必须设置访问令牌')
+    const customToken = config.token.trim()
+    if (customToken && customToken.length < 16) {
+      throw new Error('自定义访问令牌长度至少为 16 个字符')
     }
-    status.value = await mcpStart(config.port, config.allowLan, config.token.trim())
+    status.value = await mcpStart(config.port, config.allowLan, customToken, config.allowWrite)
+    config.token = ''
     config.enabled = true
     saveMcpConfig({ ...config })
     setMessage(`MCP 服务器已启动，共 ${status.value.tool_count} 个工具`, 'ok')
@@ -93,7 +97,6 @@ function generateToken() {
   config.token = Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('')
-  persist()
 }
 
 async function copySnippet() {
@@ -121,6 +124,7 @@ onMounted(async () => {
     config.enabled = true
     config.port = status.value.port
     config.allowLan = status.value.allow_lan
+    config.allowWrite = status.value.allow_write
   } else if (!config.port) {
     Object.assign(config, DEFAULT_MCP_CONFIG)
   }
@@ -131,8 +135,8 @@ onMounted(async () => {
   <section class="tool-section mcp-panel">
     <h2 class="section-title"><i class="pi pi-share-alt"></i> MCP 服务器</h2>
     <p class="section-desc">
-      开启后，本机或局域网内支持 MCP 的 AI 客户端即可连接启动器，调用启动器的全部功能。
-      服务器使用 Streamable HTTP 传输，默认仅监听 127.0.0.1。
+      开启后，本机或局域网内支持 MCP 的 AI 客户端即可连接启动器。默认只允许只读查询类命令，
+      写操作需要在下方单独开启。服务器使用 Streamable HTTP 传输，默认仅监听 127.0.0.1，所有请求都必须携带访问令牌。
     </p>
 
     <div class="status-card" :class="{ running: status?.running }">
@@ -160,7 +164,7 @@ onMounted(async () => {
       <div class="setting-item">
         <div class="setting-info">
           <span class="setting-label">允许局域网访问</span>
-          <span class="setting-desc">开启后监听 0.0.0.0，同一局域网设备可连接；必须设置访问令牌</span>
+          <span class="setting-desc">开启后监听 0.0.0.0，同一局域网设备可连接，仍需携带访问令牌</span>
         </div>
         <label class="toggle-switch">
           <input v-model="config.allowLan" type="checkbox" @change="persist" />
@@ -168,17 +172,28 @@ onMounted(async () => {
         </label>
       </div>
 
+      <div class="setting-item">
+        <div class="setting-info">
+          <span class="setting-label">允许写操作</span>
+          <span class="setting-desc">开启后允许删除、写入、执行、下载、安装等写操作命令；关闭时只放行只读查询命令</span>
+        </div>
+        <label class="toggle-switch">
+          <input v-model="config.allowWrite" type="checkbox" @change="persist" />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
+
       <div class="setting-item column">
         <div class="setting-info">
           <span class="setting-label">访问令牌</span>
-          <span class="setting-desc">客户端需在 Authorization: Bearer 或 ?token= 中携带；留空表示不校验</span>
+          <span class="setting-desc">客户端需在 Authorization: Bearer 或 x-mcp-token 请求头中携带；留空时由后端生成随机令牌并仅保存在内存中，自定义令牌至少 16 位</span>
         </div>
         <div class="token-row">
           <input
             v-model="config.token"
             class="setting-input"
             type="text"
-            placeholder="留空则不校验"
+            placeholder="留空自动生成随机令牌"
             autocomplete="off"
             @change="persist"
           />
@@ -223,7 +238,7 @@ onMounted(async () => {
 
     <div class="tool-list">
       <span class="tool-list-title">可用工具</span>
-      <div class="tool-chip"><code>launcher_invoke</code><span>调用任意启动器命令</span></div>
+      <div class="tool-chip"><code>launcher_invoke</code><span>调用启动器命令（默认只读，写操作需开启）</span></div>
       <div class="tool-chip"><code>launcher_list_commands</code><span>查看全部命令目录</span></div>
       <div class="tool-chip"><code>launcher_info</code><span>读取启动器基本信息</span></div>
       <div class="tool-chip"><code>launcher_navigate</code><span>让界面跳转到指定页面</span></div>

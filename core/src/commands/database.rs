@@ -116,6 +116,7 @@ pub async fn set_version_isolation(
     version_id: String,
     isolated: bool,
 ) -> Result<u64, String> {
+    crate::utils::validate_version_id(&version_id)?;
     let game_directory = {
         let config = config_state
             .config_manager
@@ -190,6 +191,7 @@ pub async fn get_version_launch_config(
     state: State<'_, DatabaseAppState>,
     version_id: String,
 ) -> Result<serde_json::Value, String> {
+    crate::utils::validate_version_id(&version_id)?;
     let db = state.database.clone();
     tokio::task::spawn_blocking(move || {
         let guard = db.lock();
@@ -225,6 +227,7 @@ pub async fn update_version_launch_config(
     version_id: String,
     config: serde_json::Value,
 ) -> Result<bool, String> {
+    crate::utils::validate_version_id(&version_id)?;
     let db = state.database.clone();
     tokio::task::spawn_blocking(move || {
         let guard = db.lock();
@@ -244,6 +247,7 @@ pub async fn set_version_favorite(
     version_id: String,
     favorite: bool,
 ) -> Result<bool, String> {
+    crate::utils::validate_version_id(&version_id)?;
     let db = state.database.clone();
     tokio::task::spawn_blocking(move || {
         let guard = db.lock();

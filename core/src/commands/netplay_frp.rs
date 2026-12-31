@@ -208,17 +208,34 @@ async fn start_impl(
             &actual_key,
         )
     };
-    std::fs::write(work_dir.join("frpc.toml"), config_text)
+    let legacy_toml = work_dir.join("frpc.toml");
+    if legacy_toml.is_file() {
+        let _ = std::fs::remove_file(&legacy_toml);
+    }
+    let config_file = frp_client::write_private_frpc_config(&config_text)
         .map_err(|e| format!("写入联机配置失败: {}", e))?;
 
-    let mut runtime = frp_client::spawn_frpc(
+    let mut runtime = match frp_client::spawn_frpc(
         app_handle,
         &exe,
-        &["-c".to_string(), "frpc.toml".to_string()],
+        &[
+            "-c".to_string(),
+            config_file.to_string_lossy().into_owned(),
+        ],
         &work_dir,
         NETPLAY_FRP_LOG_EVENT,
         serde_json::json!({}),
-    )?;
+    ) {
+        Ok(rt) => {
+            let mut rt = rt;
+            rt.config_path = Some(config_file);
+            rt
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&config_file);
+            return Err(e);
+        }
+    };
 
     let success_markers: &[&str] = if role == "host" {
         &["启动隧道成功", "start proxy success"]

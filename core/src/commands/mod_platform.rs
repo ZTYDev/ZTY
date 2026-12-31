@@ -25,6 +25,35 @@ impl ModPlatformState {
     }
 }
 
+const MAX_MODPACK_ENTRIES: usize = 100_000;
+const MAX_MODPACK_EXTRACT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+fn ensure_parent_dirs_within(
+    root: &std::path::Path,
+    rel_file: &std::path::Path,
+) -> Result<(), String> {
+    use std::path::Component;
+    let mut current = root.to_path_buf();
+    let parent = rel_file
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new(""));
+    for comp in parent.components() {
+        match comp {
+            Component::Normal(part) => {
+                current.push(part);
+                if current.exists() {
+                    crate::utils::security::validate_path_within(root, &current)
+                        .map_err(|e| format!("路径越界: {}", e))?;
+                } else {
+                    std::fs::create_dir(&current).map_err(|e| format!("创建目录失败: {}", e))?;
+                }
+            }
+            _ => return Err(format!("非法路径条目: {}", rel_file.display())),
+        }
+    }
+    Ok(())
+}
+
 /// 读取 CurseForge API Key, 未配置时给出可操作的提示。
 fn curseforge_key(
     config_state: &State<'_, crate::commands::config::AppState>,
@@ -49,6 +78,12 @@ impl Default for ModPlatformState {
     }
 }
 
+fn normalize_game_version(game_version: Option<String>) -> Option<String> {
+    game_version
+        .map(|v| crate::utils::version_display_id(v.trim()))
+        .filter(|v| !v.is_empty())
+}
+
 #[tauri::command]
 pub async fn search_mods(
     state: State<'_, ModPlatformState>,
@@ -65,6 +100,7 @@ pub async fn search_mods(
     // 前端「自动翻译」开关: 为 true 时即使搜索词不是中文, 也把结果名称/简介翻译成中文
     auto_translate: Option<bool>,
 ) -> Result<Vec<SearchResult>, String> {
+    let game_version = normalize_game_version(game_version);
     // 中文搜索: 检测查询词是否包含中文
     // 如果包含中文, 先翻译成英文用于 Modrinth API 搜索
     // 搜索完成后再将结果翻译回中文显示
@@ -168,6 +204,7 @@ pub async fn get_platform_mod_versions(
     game_version: Option<String>,
     loader: Option<String>,
 ) -> Result<Vec<ModVersion>, String> {
+    let game_version = normalize_game_version(game_version);
     let result = match platform.to_lowercase().as_str() {
         "modrinth" | "all" => {
             state
@@ -328,9 +365,29 @@ pub async fn download_mod_file(
     target_dir: String,
 ) -> Result<String, String> {
     use std::io::Write;
+    const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+
+    if !download_url.starts_with("https://") {
+        return Err("下载链接必须是 https 地址".to_string());
+    }
+    crate::utils::validate_file_name(&file_name)?;
+    let target_dir_path = std::path::PathBuf::from(&target_dir);
+    ensure_allowed_download_dir(&target_dir_path)?;
+    let target_path = target_dir_path.join(&file_name);
+    if let Some(parent) = target_path.parent() {
+        if crate::utils::security::validate_path_within(&target_dir_path, parent).is_err() {
+            return Err("目标路径越界".to_string());
+        }
+    }
+    if std::fs::symlink_metadata(&target_path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("目标文件是符号链接，拒绝写入".to_string());
+    }
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
+        .timeout(std::time::Duration::from_secs(600))
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
@@ -350,6 +407,9 @@ pub async fn download_mod_file(
         if mirror_url == download_url {
             return Err(format!("下载失败: HTTP {}", response.status()));
         }
+        if !mirror_url.starts_with("https://") {
+            return Err(format!("下载失败: HTTP {} (镜像地址无效)", response.status()));
+        }
         tracing::warn!(
             "[Modrinth] CDN 返回 {}, 回退 MCIM 镜像: {}",
             response.status(),
@@ -365,24 +425,79 @@ pub async fn download_mod_file(
     if !response.status().is_success() {
         return Err(format!("下载失败: HTTP {}", response.status()));
     }
-
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("读取数据失败: {}", e))?;
-
-    let target_path = std::path::Path::new(&target_dir).join(&file_name);
-
-    if let Some(parent) = target_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
+    if let Some(len) = response.content_length() {
+        if len > MAX_DOWNLOAD_BYTES {
+            return Err(format!("文件过大 ({} 字节)，超过 1 GB 上限", len));
+        }
     }
 
     let mut file =
         std::fs::File::create(&target_path).map_err(|e| format!("创建文件失败: {}", e))?;
-    file.write_all(&bytes)
-        .map_err(|e| format!("写入文件失败: {}", e))?;
+    let mut stream = response.bytes_stream();
+    let mut written: u64 = 0;
+    let write_result: Result<(), String> = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| format!("读取数据失败: {}", e))?;
+            written += chunk.len() as u64;
+            if written > MAX_DOWNLOAD_BYTES {
+                return Err("文件过大，超过 1 GB 上限".to_string());
+            }
+            file.write_all(&chunk)
+                .map_err(|e| format!("写入文件失败: {}", e))?;
+        }
+        file.flush().map_err(|e| format!("写入文件失败: {}", e))?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = write_result {
+        drop(file);
+        let _ = std::fs::remove_file(&target_path);
+        return Err(e);
+    }
 
     Ok(target_path.to_string_lossy().to_string())
+}
+
+fn ensure_allowed_download_dir(target_dir: &std::path::Path) -> Result<(), String> {
+    let mut roots: Vec<std::path::PathBuf> = vec![
+        crate::utils::get_app_base_dir(),
+        crate::utils::configured_game_dir(),
+    ];
+    if let Some(downloads) = dirs::download_dir() {
+        roots.push(downloads);
+    }
+    if target_dir.exists() {
+        for root in &roots {
+            if crate::utils::security::validate_path_within(root, target_dir).is_ok() {
+                return Ok(());
+            }
+        }
+        return Err(format!(
+            "目标目录不在允许的下载范围内: {:?}",
+            target_dir
+        ));
+    }
+    for root in &roots {
+        if root.canonicalize().is_err() {
+            continue;
+        }
+        let mut ancestor = target_dir.parent();
+        while let Some(dir) = ancestor {
+            if dir.exists() {
+                if crate::utils::security::validate_path_within(root, dir).is_ok() {
+                    std::fs::create_dir_all(target_dir)
+                        .map_err(|e| format!("创建目标目录失败: {}", e))?;
+                    return Ok(());
+                }
+                break;
+            }
+            ancestor = dir.parent();
+        }
+    }
+    Err(format!(
+        "目标目录不在允许的下载范围内: {:?}",
+        target_dir
+    ))
 }
 
 #[tauri::command]
@@ -451,6 +566,8 @@ pub async fn install_mod_core(
     if download_url.is_empty() {
         return Err("下载链接为空".to_string());
     }
+    crate::utils::validate_instance_id(&instance_id)?;
+    crate::utils::validate_file_name(&file_name)?;
 
     // 未隔离版本归入全局实例 (文件需放在游戏实际读取的 mods 目录)
 
@@ -806,9 +923,10 @@ pub async fn auto_install_fabric_api(
 ) -> Result<String, String> {
     use rusqlite::OptionalExtension;
 
+    let mc_version = crate::utils::version_display_id(mc_version);
     let client = ModrinthClient::new();
     let versions = client
-        .get_mod_versions("fabric-api", Some(mc_version), Some("fabric"))
+        .get_mod_versions("fabric-api", Some(mc_version.as_str()), Some("fabric"))
         .await
         .map_err(|e| format!("获取 Fabric API 版本列表失败: {}", e))?;
 
@@ -925,6 +1043,7 @@ pub async fn check_mod_updates(
     game_version: Option<String>,
     loader: Option<String>,
 ) -> Result<Vec<ModUpdateInfo>, String> {
+    let game_version = normalize_game_version(game_version);
     use crate::managers::mod_manager::ModManager;
     use futures_util::stream::{self, StreamExt};
 
@@ -1153,6 +1272,7 @@ pub async fn get_mod_version_dependencies(
     game_version: Option<String>,
     loader: Option<String>,
 ) -> Result<Vec<crate::managers::mod_platform::ModDependency>, String> {
+    let game_version = normalize_game_version(game_version);
     let versions = match platform.to_lowercase().as_str() {
         "modrinth" | "all" => {
             state
@@ -1779,6 +1899,7 @@ pub async fn import_modpack(
     use zip::ZipArchive;
 
     let include_opt = include_optional.unwrap_or(false);
+    crate::utils::validate_instance_id(&instance_id)?;
 
     // 未隔离版本归入全局实例
 
@@ -2090,6 +2211,13 @@ pub async fn import_modpack(
 
     // 解压 overrides/ (与 client-overrides/) 到实例目录
     // 先收集待解压条目, 便于上报解压进度; 否则文件较多时会长时间无任何反馈
+    if archive.len() > MAX_MODPACK_ENTRIES {
+        return Err(format!(
+            "整合包条目数量 {} 超过上限 {}，已拒绝解压",
+            archive.len(),
+            MAX_MODPACK_ENTRIES
+        ));
+    }
     let mut override_indices: Vec<usize> = Vec::new();
     for i in 0..archive.len() {
         let entry = archive
@@ -2104,34 +2232,67 @@ pub async fn import_modpack(
         }
     }
 
-    let mut overrides_extracted: u64 = 0;
     let total_overrides = override_indices.len();
     if total_overrides > 0 {
         emit_modpack_progress(&app_handle, "extracting", 0, total_overrides, "");
     }
-    for (n, i) in override_indices.iter().enumerate() {
-        let mut entry = archive
-            .by_index(*i)
-            .map_err(|e| format!("读取 ZIP 条目失败: {}", e))?;
-        let name = entry.name().to_string();
-        let prefix = if name.starts_with("overrides/") {
-            "overrides/"
-        } else {
-            "client-overrides/"
-        };
-        let rel = &name[prefix.len()..];
-        let dest = instance_dir.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
+
+    let mut extracted_files: Vec<std::path::PathBuf> = Vec::new();
+    let mut total_extracted_bytes: u64 = 0;
+    let extract_result: Result<(), String> = (|| {
+        for (n, i) in override_indices.iter().enumerate() {
+            let mut entry = archive
+                .by_index(*i)
+                .map_err(|e| format!("读取 ZIP 条目失败: {}", e))?;
+            let enclosed = match entry.enclosed_name() {
+                Some(path) => path,
+                None => {
+                    errors.push(format!("跳过非法路径条目: {}", entry.name()));
+                    continue;
+                }
+            };
+            let rel_path = if let Ok(rel) = enclosed.strip_prefix("overrides") {
+                rel.to_path_buf()
+            } else if let Ok(rel) = enclosed.strip_prefix("client-overrides") {
+                rel.to_path_buf()
+            } else {
+                continue;
+            };
+            if rel_path.as_os_str().is_empty() {
+                continue;
+            }
+            ensure_parent_dirs_within(&instance_dir, &rel_path)?;
+            let dest = instance_dir.join(&rel_path);
+            let safe_dest = crate::utils::security::validate_path_within(&instance_dir, &dest)
+                .map_err(|e| format!("路径越界: {}", e))?;
+            let remaining = MAX_MODPACK_EXTRACT_BYTES.saturating_sub(total_extracted_bytes);
+            let mut out_file =
+                std::fs::File::create(&safe_dest).map_err(|e| format!("创建文件失败: {}", e))?;
+            let copied = std::io::copy(&mut (&mut entry).take(remaining + 1), &mut out_file)
+                .map_err(|e| format!("写入文件失败: {}", e))?;
+            if copied > remaining {
+                drop(out_file);
+                let _ = std::fs::remove_file(&safe_dest);
+                return Err(format!(
+                    "整合包 overrides 解压总大小超过 {} MB 上限，已中止",
+                    MAX_MODPACK_EXTRACT_BYTES / (1024 * 1024)
+                ));
+            }
+            total_extracted_bytes += copied;
+            extracted_files.push(safe_dest);
+            if (n + 1) % 25 == 0 || n + 1 == total_overrides {
+                emit_modpack_progress(&app_handle, "extracting", n + 1, total_overrides, &rel_path.to_string_lossy());
+            }
         }
-        let mut out_file =
-            std::fs::File::create(&dest).map_err(|e| format!("创建文件失败: {}", e))?;
-        std::io::copy(&mut entry, &mut out_file).map_err(|e| format!("写入文件失败: {}", e))?;
-        overrides_extracted += 1;
-        if (n + 1) % 25 == 0 || n + 1 == total_overrides {
-            emit_modpack_progress(&app_handle, "extracting", n + 1, total_overrides, rel);
+        Ok(())
+    })();
+    if let Err(e) = extract_result {
+        for path in extracted_files.iter().rev() {
+            let _ = std::fs::remove_file(path);
         }
+        return Err(e);
     }
+    let overrides_extracted = extracted_files.len() as u64;
 
     emit_modpack_progress(&app_handle, "completed", 0, 0, "");
 
@@ -2167,6 +2328,8 @@ pub async fn install_mod_dependencies(
     use futures_util::stream::{self, StreamExt};
 
     let include_opt = include_optional.unwrap_or(false);
+    crate::utils::validate_instance_id(&instance_id)?;
+    let game_version = normalize_game_version(game_version);
 
     // 未隔离版本归入全局实例 (依赖也写入游戏实际读取的目录)
 
@@ -2899,7 +3062,7 @@ pub async fn export_modpack(
     }
 
     // P0-1: 使用真实的游戏版本与加载器 ID
-    let mc_version = game_version.unwrap_or_else(|| {
+    let mc_version = normalize_game_version(game_version).unwrap_or_else(|| {
         tracing::warn!("export_modpack: 未传入 game_version, 使用默认值");
         "1.20.1".to_string()
     });

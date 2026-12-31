@@ -630,7 +630,7 @@ async function downloadUpdate(asset: LauncherUpdateAsset) {
   if (downloadingUpdate.value) return
   downloadingUpdate.value = asset.name
   try {
-    updateDownloadedPath.value = await downloadLauncherUpdate(asset.url, asset.name)
+    updateDownloadedPath.value = await downloadLauncherUpdate(asset.url, asset.name, asset.digest ?? null, asset.size ?? null)
     showToast('更新安装包已下载')
   } catch (e) {
     console.error('下载更新失败:', e)

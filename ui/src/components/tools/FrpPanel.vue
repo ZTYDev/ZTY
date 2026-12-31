@@ -403,7 +403,9 @@ async function verifyOpenFrp() {
   }
   openfrpBusy.value = true
   try {
-    openfrpUser.value = await openfrpVerifyToken(config.value.openfrp_token.trim())
+    const tokenInput = config.value.openfrp_token.trim()
+    const tokenPayload = tokenInput.startsWith('****') ? '' : tokenInput
+    openfrpUser.value = await openfrpVerifyToken(tokenPayload)
     await frpSaveConfig(config.value)
     await loadOpenFrpProxies()
   } catch (e) {
@@ -415,9 +417,11 @@ async function verifyOpenFrp() {
 }
 
 async function loadOpenFrpProxies() {
-  if (!config.value.openfrp_token.trim()) return
+  const tokenInput = config.value.openfrp_token.trim()
+  if (!tokenInput) return
   try {
-    openfrpProxies.value = await openfrpListProxies(config.value.openfrp_token.trim())
+    const tokenPayload = tokenInput.startsWith('****') ? '' : tokenInput
+    openfrpProxies.value = await openfrpListProxies(tokenPayload)
   } catch (e) {
     openfrpProxies.value = []
     console.warn('获取 OpenFrp 隧道失败:', e)

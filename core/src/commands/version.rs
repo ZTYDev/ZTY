@@ -185,6 +185,7 @@ pub async fn download_version(
     isolated: Option<bool>,
     display_name: Option<String>,
 ) -> Result<(), String> {
+    crate::utils::validate_version_id(&version_id)?;
     info!(
         "Downloading version: {} (mod_loaders: {:?}, isolated: {})",
         version_id,
@@ -240,28 +241,24 @@ pub async fn download_version(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     // 依赖标记:
-    // - 勾选加载器时, 原版版本只是加载器的"前置", 版本管理列表中隐藏;
-    // - 但如果该原版版本此前已存在 (用户显式下载过), 则不改变它已有的可见状态;
-    // - 仅下载原版时显式标记为 false, 确保之前被隐藏的前置版本重新可见.
+    // - 勾选加载器时, 本次下载的原版目录只是加载器的"前置", 版本管理列表中隐藏;
+    // - 仅下载原版时显式标记为 false, 确保它作为独立版本显示.
     let has_mod_loaders = mod_loaders.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
     // 与下载器一致地解析实际游戏目录 (相对路径基于 ZTY 数据目录)
     let data_dir = crate::utils::get_app_base_dir();
     let mc_dir = crate::utils::resolve_game_dir(&data_dir, &game_directory);
-    let vanilla_version_dir = mc_dir.join("versions").join(&version_id);
+    let versions_root = mc_dir.join("versions");
+    // 本次下载的版本 ID 一律带时间戳后缀, 保证重复下载同名版本不会互相覆盖.
+    // 后缀只用于目录与数据库主键, 前端展示时由 utils::version_display_id 去掉.
+    let timestamp_tag = chrono::Local::now().format("%Y%m%d%H%M%S%3f").to_string();
+    let vanilla_unique_id = crate::utils::unique_version_id(&versions_root, &version_id, &timestamp_tag);
+    // 原版下载的暂存目录 (下载器按清单 ID 写文件, 完成后整体迁移到唯一 ID 目录)
+    let vanilla_version_dir = versions_root.join(&version_id);
     let version_already_exists = is_version_dir_complete(&vanilla_version_dir, &version_id);
-    let dependency_only_for_task: Option<bool> = if !has_mod_loaders {
-        Some(false)
-    } else if !version_already_exists {
-        Some(true)
-    } else {
-        None
-    };
+    let dependency_only_for_task: Option<bool> = if has_mod_loaders { Some(true) } else { Some(false) };
     // 游戏目录克隆 (用于加载器安装)
     let game_directory_for_task = game_directory.clone();
     let data_dir_for_task = data_dir.clone();
-    // 全新安装 (此前没有该版本) 时需要清理同 ID 版本遗留的实例模组,
-    // 避免"刚装的版本带着上一次卸载版本的模组".
-    let cleanup_instance_mods = !version_already_exists;
     
     // 获取数据库引用
     let db_arc = db_state.inner().database.clone();
@@ -270,6 +267,38 @@ pub async fn download_version(
     let app_for_error = app.clone();
     let vid_for_error = version_id.clone();
     let version_dir_for_error = vanilla_version_dir.clone();
+    let unique_dir_for_error = versions_root.join(&vanilla_unique_id);
+    let timestamp_tag_for_task = timestamp_tag.clone();
+    let vanilla_unique_id_for_task = vanilla_unique_id.clone();
+    let versions_root_for_task = versions_root.clone();
+    {
+        let mut downloads = manager_for_task.downloads.lock().unwrap();
+        let active = downloads
+            .get(&version_id_clone)
+            .map(|p| {
+                matches!(
+                    p.status,
+                    crate::managers::version_download::DownloadStatus::Fetching
+                        | crate::managers::version_download::DownloadStatus::Downloading { .. }
+                        | crate::managers::version_download::DownloadStatus::Verifying
+                        | crate::managers::version_download::DownloadStatus::Extracting
+                        | crate::managers::version_download::DownloadStatus::Paused
+                )
+            })
+            .unwrap_or(false);
+        if active {
+            return Err("该版本正在下载中，请等待当前任务完成或先取消".to_string());
+        }
+        downloads.insert(
+            version_id_clone.clone(),
+            crate::managers::version_download::DownloadProgress {
+                version_id: version_id_clone.clone(),
+                status: crate::managers::version_download::DownloadStatus::Fetching,
+                speed: 0.0,
+                eta: 0,
+            },
+        );
+    }
     let join_handle = tokio::spawn(async move {
         // === 使用 MinecraftDownloader 完整下载版本 ===
         // data_dir_for_task = ZTY 数据根目录, game_directory 从配置读取（默认 ".minecraft"）
@@ -421,6 +450,8 @@ pub async fn download_version(
             500 * 1024 * 1024
         };
 
+        let max_download_progress = total_for_emission.saturating_mul(95) / 100;
+
         // 使用一个 Mutex 跟踪已下载字节
         // Bug-023 修复: 使用 parking_lot::Mutex（非中毒）
         let done_bytes = Arc::new(parking_lot::Mutex::new(0u64));
@@ -443,16 +474,17 @@ pub async fn download_version(
 
         // 小工具：按阶段累加并发射事件（含速度和 ETA 计算）
         let emit_at = |done: u64| {
+            let clamped = done.min(max_download_progress);
             let (speed, eta) = {
                 let mut tracker = speed_tracker.lock();
-                let s = tracker.update(done);
-                let e = tracker.eta(total_for_emission, done);
+                let s = tracker.update(clamped);
+                let e = tracker.eta(total_for_emission, clamped);
                 (s, e)
             };
             let _ = app_for_thread.emit("version-download-progress", DownloadProgressResponse {
                 version_id: vid_for_thread.clone(),
                 status: "downloading".to_string(),
-                progress: Some(done),
+                progress: Some(clamped),
                 total: Some(total_for_emission),
                 speed, eta, error: None,
             });
@@ -511,16 +543,17 @@ pub async fn download_version(
                 let mut g = done_bytes_for_jar.lock();
                 *g = current;
             }
+            let emitted = current.min(max_download_progress);
             let (speed, eta) = {
                 let mut tracker = tracker_for_jar.lock();
-                let s = tracker.update(current);
-                let e = tracker.eta(total_for_emission, current);
+                let s = tracker.update(emitted);
+                let e = tracker.eta(total_for_emission, emitted);
                 (s, e)
             };
             let _ = app_for_jar.emit("version-download-progress", DownloadProgressResponse {
                 version_id: vid_for_jar.clone(),
                 status: "downloading".to_string(),
-                progress: Some(current),
+                progress: Some(emitted),
                 total: Some(total_for_emission),
                 speed, eta, error: None,
             });
@@ -576,16 +609,17 @@ pub async fn download_version(
                 *g = current;
             }
             // 计算平滑速度和 ETA
+            let emitted = current.min(max_download_progress);
             let (speed, eta) = {
                 let mut tracker = tracker_for_libs.lock();
-                let s = tracker.update(current);
-                let e = tracker.eta(total_for_emission, current);
+                let s = tracker.update(emitted);
+                let e = tracker.eta(total_for_emission, emitted);
                 (s, e)
             };
             let _ = app_for_libs.emit("version-download-progress", DownloadProgressResponse {
                 version_id: vid_for_libs.clone(),
                 status: "downloading".to_string(),
-                progress: Some(current),
+                progress: Some(emitted),
                 total: Some(total_for_emission),
                 speed, eta, error: None,
             });
@@ -640,16 +674,17 @@ pub async fn download_version(
                 *g = current;
             }
             // 计算平滑速度和 ETA
+            let emitted = current.min(max_download_progress);
             let (speed, eta) = {
                 let mut tracker = tracker_for_assets.lock();
-                let s = tracker.update(current);
-                let e = tracker.eta(total_for_emission, current);
+                let s = tracker.update(emitted);
+                let e = tracker.eta(total_for_emission, emitted);
                 (s, e)
             };
             let _ = app_for_assets.emit("version-download-progress", DownloadProgressResponse {
                 version_id: vid_for_assets.clone(),
                 status: "downloading".to_string(),
-                progress: Some(current),
+                progress: Some(emitted),
                 total: Some(total_for_emission),
                 speed, eta, error: None,
             });
@@ -669,35 +704,113 @@ pub async fn download_version(
         // 步骤5: 准备数据库记录, 但先不写入.
         // 只有确认整个流程 (含加载器安装) 结束后才落库, 避免用户中断下载/安装后
         // 数据库残留一条"幽灵版本" (文件夹不存在但启动器仍显示).
-        let json_path_for_db = downloader.versions_dir()
-            .join(&vid_for_thread).join(format!("{}.json", vid_for_thread));
-
-        let mut pending_db_version: Option<serde_json::Value> = None;
-        if let Ok(content) = std::fs::read_to_string(&json_path_for_db) {
-            if let Ok(version_data) = serde_json::from_str::<serde_json::Value>(&content) {
-                // Bug D-04 修复: 使用用户配置的 game_directory 创建 manager, 与实际下载路径统一
-                let temp_manager = VersionDownloadManager::with_game_directory(
-                    data_dir_for_thread.clone(),
-                    game_directory.clone(),
-                );
-                if let Ok(mut db_version) = temp_manager.extract_version_data(&vid_for_thread, &vi_for_thread, &version_data) {
-                    db_version["isolated"] = serde_json::Value::Bool(isolated_for_task);
-                    if let Some(dependency_only) = dependency_only_for_task {
-                        db_version["dependency_only"] = serde_json::Value::Bool(dependency_only);
-                    }
-                    // 未安装加载器时, 自定义名称直接作用于原版版本
-                    let has_loaders = mod_loaders_for_task
-                        .as_ref()
-                        .map_or(false, |list| !list.is_empty());
-                    if !has_loaders {
-                        if let Some(name) = display_name_for_task.as_ref() {
-                            db_version["display_name"] = serde_json::Value::String(name.clone());
-                        }
-                    }
-                    pending_db_version = Some(db_version);
+        // 下载阶段按清单 ID 写到 versions/<基础 ID>/, 这里整体迁移成唯一 ID 目录:
+        // - 暂存目录是本次新建的 → 直接 rename (同盘瞬间完成)
+        // - 暂存目录是用户原有的完整版本 → 保留原目录, 把文件复制/硬链接到新目录
+        // 迁移后 <ID>.json / <ID>.jar 都要改名, 并把 JSON 的 id 字段改成新 ID,
+        // 否则启动器按新 ID 找不到 JAR, 版本会因为"缺少客户端 JAR"而启动失败.
+        let final_vanilla_id = vanilla_unique_id_for_task.clone();
+        let final_version_dir = downloader.versions_dir().join(&final_vanilla_id);
+        let migration_result: Result<serde_json::Value, String> = (|| {
+            if final_version_dir.exists() {
+                let reserved_empty = std::fs::read_dir(&final_version_dir)
+                    .map(|mut it| it.next().is_none())
+                    .unwrap_or(false);
+                if reserved_empty {
+                    std::fs::remove_dir(&final_version_dir)
+                        .map_err(|e| format!("清理预留版本目录失败: {}", e))?;
                 }
             }
-        }
+            if !final_version_dir.exists() {
+                if version_already_exists {
+                    std::fs::create_dir_all(&final_version_dir)
+                        .map_err(|e| format!("创建版本目录失败: {}", e))?;
+                    let entries = std::fs::read_dir(&version_dir)
+                        .map_err(|e| format!("读取暂存版本目录失败: {}", e))?;
+                    for entry in entries {
+                        let entry = entry.map_err(|e| format!("读取版本目录项失败: {}", e))?;
+                        let src = entry.path();
+                        let dst = final_version_dir.join(entry.file_name());
+                        if src.is_dir() {
+                            copy_dir_recursive(&src, &dst)?;
+                        } else if src.extension().map(|e| e.eq_ignore_ascii_case("jar")).unwrap_or(false) {
+                            std::fs::hard_link(&src, &dst)
+                                .or_else(|_| std::fs::copy(&src, &dst).map(|_| ()))
+                                .map_err(|e| format!("复制客户端 JAR 失败: {}", e))?;
+                        } else {
+                            std::fs::copy(&src, &dst)
+                                .map_err(|e| format!("复制版本文件失败: {}", e))?;
+                        }
+                    }
+                } else if version_dir.exists() {
+                    std::fs::rename(&version_dir, &final_version_dir)
+                        .map_err(|e| format!("迁移版本目录失败: {}", e))?;
+                }
+            }
+            for ext in ["json", "jar"] {
+                let old_path = final_version_dir.join(format!("{}.{}", vid_for_thread, ext));
+                let new_path = final_version_dir.join(format!("{}.{}", final_vanilla_id, ext));
+                if old_path.exists() && old_path != new_path {
+                    std::fs::rename(&old_path, &new_path)
+                        .map_err(|e| format!("重命名版本文件 {} 失败: {}", ext, e))?;
+                }
+            }
+            let new_json = final_version_dir.join(format!("{}.json", final_vanilla_id));
+            let content = std::fs::read_to_string(&new_json)
+                .map_err(|e| format!("读取版本 JSON 失败: {}", e))?;
+            let mut version_value: serde_json::Value = serde_json::from_str(&content)
+                .map_err(|e| format!("解析版本 JSON 失败: {}", e))?;
+            {
+                let obj = version_value
+                    .as_object_mut()
+                    .ok_or_else(|| "版本 JSON 结构无效".to_string())?;
+                obj.insert(
+                    "id".to_string(),
+                    serde_json::Value::String(final_vanilla_id.clone()),
+                );
+            }
+            let pretty = serde_json::to_string_pretty(&version_value)
+                .map_err(|e| format!("序列化版本 JSON 失败: {}", e))?;
+            std::fs::write(&new_json, pretty)
+                .map_err(|e| format!("写入版本 JSON 失败: {}", e))?;
+            std::fs::write(
+                final_version_dir.join(crate::utils::VERSION_TIMESTAMP_FILE),
+                &timestamp_tag_for_task,
+            )
+            .map_err(|e| format!("写入版本时间戳失败: {}", e))?;
+            let _ = std::fs::remove_file(final_version_dir.join(".zty-incomplete"));
+
+            let temp_manager = VersionDownloadManager::with_game_directory(
+                data_dir_for_thread.clone(),
+                game_directory.clone(),
+            );
+            let mut db_version = temp_manager
+                .extract_version_data(&final_vanilla_id, &vi_for_thread, &version_value)
+                .map_err(|e| format!("解析版本数据失败: {}", e))?;
+            db_version["isolated"] = serde_json::Value::Bool(isolated_for_task);
+            if let Some(dependency_only) = dependency_only_for_task {
+                db_version["dependency_only"] = serde_json::Value::Bool(dependency_only);
+            }
+            let has_loaders = mod_loaders_for_task
+                .as_ref()
+                .map_or(false, |list| !list.is_empty());
+            if !has_loaders {
+                let default_name = crate::utils::version_display_id(&final_vanilla_id);
+                db_version["display_name"] = serde_json::Value::String(
+                    display_name_for_task.clone().unwrap_or(default_name),
+                );
+            }
+            Ok(db_version)
+        })();
+
+        let mut pending_db_version: Option<serde_json::Value> = match migration_result {
+            Ok(db_version) => Some(db_version),
+            Err(e) => {
+                error!("[downloader] 版本目录迁移失败: {}", e);
+                let _ = std::fs::remove_dir_all(&final_version_dir);
+                return Err(format!("版本目录迁移失败: {}", e));
+            }
+        };
         info!("Version {} vanilla files download completed successfully", version_id_clone);
 
         // 步骤6 (可选): 安装模组加载器
@@ -726,9 +839,9 @@ pub async fn download_version(
                 // 通知前端进入"安装加载器"阶段 (复用 extracting 状态以保持进度对话框可见)
                 let _ = app_for_thread.emit("version-download-progress", DownloadProgressResponse {
                     version_id: vid_for_thread.clone(),
-                    status: "extracting".to_string(),
-                    progress: None,
-                    total: None,
+                    status: "installing_loader".to_string(),
+                    progress: Some(max_download_progress),
+                    total: Some(total_for_emission),
                     speed: 0.0, eta: 0, error: None,
                 });
 
@@ -749,26 +862,87 @@ pub async fn download_version(
                         vid_for_thread
                     );
 
+                    // 加载器版本同样使用带时间戳的唯一 ID, 避免覆盖上一次安装的加载器版本
+                    let loader_base_id = format!("{}-{}", vid_for_thread, spec.loader.as_str());
+                    let loader_unique_id = crate::utils::unique_version_id(
+                        &versions_root_for_task,
+                        &loader_base_id,
+                        &timestamp_tag_for_task,
+                    );
+
                     let install_request = LoaderInstallRequest {
                         minecraft_version: vid_for_thread.clone(),
                         loader: spec.loader,
                         loader_version: spec.loader_version.clone(),
-                        custom_version_id: None,
+                        custom_version_id: Some(loader_unique_id.clone()),
                     };
-                    // 安装前判断该加载器版本是否已存在 (用于区分全新安装)
-                    let loader_version_id = format!("{}-{}", vid_for_thread, spec.loader.as_str());
-                    let loader_version_existed = game_dir_path
-                        .join("versions")
-                        .join(&loader_version_id)
-                        .join(format!("{}.json", loader_version_id))
-                        .exists();
 
                     match loader_manager.install_loader(&install_request).await {
                         Ok(install_result) => {
+                            // install_loader 写出的 inheritsFrom 是清单基础 ID, 但原版目录已被
+                            // 迁移成唯一 ID, 必须把继承指向真实存在的父版本目录,
+                            // 否则启动器加载父版本 JSON 失败 (只拿到加载器参数 → 启动即崩).
+                            let loader_version_dir = downloader
+                                .versions_dir()
+                                .join(&install_result.version_id);
+                            let loader_json_path = loader_version_dir
+                                .join(format!("{}.json", install_result.version_id));
+                            let loader_fix_result: Result<(), String> = (|| {
+                                let content = std::fs::read_to_string(&loader_json_path)
+                                    .map_err(|e| format!("读取加载器 JSON 失败: {}", e))?;
+                                let mut value: serde_json::Value = serde_json::from_str(&content)
+                                    .map_err(|e| format!("解析加载器 JSON 失败: {}", e))?;
+                                {
+                                    let obj = value
+                                        .as_object_mut()
+                                        .ok_or_else(|| "加载器 JSON 结构无效".to_string())?;
+                                    obj.insert(
+                                        "id".to_string(),
+                                        serde_json::Value::String(install_result.version_id.clone()),
+                                    );
+                                    obj.insert(
+                                        "inheritsFrom".to_string(),
+                                        serde_json::Value::String(final_vanilla_id.clone()),
+                                    );
+                                }
+                                let pretty = serde_json::to_string_pretty(&value)
+                                    .map_err(|e| format!("序列化加载器 JSON 失败: {}", e))?;
+                                std::fs::write(&loader_json_path, pretty)
+                                    .map_err(|e| format!("写入加载器 JSON 失败: {}", e))?;
+                                let verify = std::fs::read_to_string(&loader_json_path)
+                                    .map_err(|e| format!("回读加载器 JSON 失败: {}", e))?;
+                                let verify_value: serde_json::Value = serde_json::from_str(&verify)
+                                    .map_err(|e| format!("回读加载器 JSON 解析失败: {}", e))?;
+                                if verify_value.get("inheritsFrom").and_then(|v| v.as_str())
+                                    != Some(final_vanilla_id.as_str())
+                                {
+                                    return Err("加载器 JSON 的 inheritsFrom 校验不一致".to_string());
+                                }
+                                if verify_value.get("id").and_then(|v| v.as_str())
+                                    != Some(install_result.version_id.as_str())
+                                {
+                                    return Err("加载器 JSON 的 id 校验不一致".to_string());
+                                }
+                                Ok(())
+                            })();
+                            if let Err(e) = loader_fix_result {
+                                error!(
+                                    "[downloader] 模组加载器 {} JSON 改写失败: {}",
+                                    install_result.version_id, e
+                                );
+                                let _ = std::fs::remove_dir_all(&loader_version_dir);
+                                loader_errors.push(format!(
+                                    "{} {}: {}",
+                                    spec.loader.display_name(),
+                                    spec.loader_version,
+                                    e
+                                ));
+                                continue;
+                            }
                             info!(
-                                "[downloader] 模组加载器安装成功: {} (inheritsFrom: {})",
+                                "[downloader] 模组加载器安装成功: {} (父版本: {})",
                                 install_result.version_id,
-                                install_result.inherits_from
+                                final_vanilla_id
                             );
 
                             // 保存加载器版本到数据库
@@ -789,51 +963,68 @@ pub async fn download_version(
                                 "installed": true,
                                 "mod_loader": spec.loader.as_str(),
                                 "mod_loader_version": spec.loader_version,
-                                "inherits_from": install_result.inherits_from,
+                                "inherits_from": final_vanilla_id.clone(),
                                 // 安装加载器时, 自定义名称作用于加载器版本 (用户实际启动的版本)
                                 "display_name": display_name_for_task.clone(),
                             });
+                            let mut loader_db_error: Option<String> = None;
                             {
                                 let db_guard = db_arc_for_thread.lock();
                                 if let Some(db_manager) = db_guard.as_ref() {
-                                    if !loader_version_existed {
-                                        // 全新加载器版本: 清除同 ID 遗留的模组记录与旧实例目录
-                                        let _ = db_manager.delete_mods_by_instance(&install_result.version_id);
-                                        let stale_mods = crate::utils::instance_data_dir(&install_result.version_id)
+                                    // 隔离实例首次创建时, 从原版实例继承用户已装好的模组
+                                    if isolated_for_task {
+                                        let parent_mods =
+                                            crate::utils::instance_data_dir(&final_vanilla_id).join("mods");
+                                        let target = crate::utils::ensure_instance_data_dir(&install_result.version_id)
                                             .join("mods");
-                                        if stale_mods.exists() {
-                                            let _ = std::fs::remove_dir_all(&stale_mods);
-                                        }
-                                        // 继承原版实例的模组: 用户可能先在原版实例装好模组再安装加载器
-                                        if isolated_for_task && !install_result.inherits_from.is_empty() {
-                                            let parent_mods =
-                                                crate::utils::instance_data_dir(&install_result.inherits_from)
-                                                    .join("mods");
-                                            let target = crate::utils::ensure_instance_data_dir(&install_result.version_id)
-                                                .join("mods");
-                                            let extra = crate::commands::database::copy_mod_files(&parent_mods, &target);
-                                            if extra > 0 {
-                                                info!(
-                                                    "[downloader] 已从原版实例继承 {} 个模组到 {}",
-                                                    extra, install_result.version_id
-                                                );
-                                            }
+                                        let extra = crate::commands::database::copy_mod_files(&parent_mods, &target);
+                                        if extra > 0 {
+                                            info!(
+                                                "[downloader] 已从原版实例继承 {} 个模组到 {}",
+                                                extra, install_result.version_id
+                                            );
                                         }
                                     }
                                     if let Err(e) = db_manager.save_version(&db_loader_version) {
                                         error!("[downloader] 保存加载器版本到数据库失败: {}", e);
+                                        loader_db_error = Some(format!("写入版本记录失败: {}", e));
                                     }
+                                } else {
+                                    loader_db_error = Some("数据库未初始化".to_string());
                                 }
                             }
+                            if let Some(msg) = loader_db_error {
+                                loader_errors.push(format!(
+                                    "{} {}: {}",
+                                    spec.loader.display_name(),
+                                    spec.loader_version,
+                                    msg
+                                ));
+                            }
 
-                            // 加载器版本目录也写入完成标记, 供扫描时区分完整安装与半成品
-                            let loader_version_dir = downloader
-                                .versions_dir()
-                                .join(&install_result.version_id);
-                            let _ = std::fs::write(
+                            // 加载器版本目录写入完成标记与时间戳, 供扫描时区分完整安装与半成品
+                            if let Err(e) = std::fs::write(
                                 loader_version_dir.join(".zty-complete"),
                                 chrono::Utc::now().to_rfc3339(),
-                            );
+                            ) {
+                                loader_errors.push(format!(
+                                    "{} {}: 写入完成标记失败: {}",
+                                    spec.loader.display_name(),
+                                    spec.loader_version,
+                                    e
+                                ));
+                            }
+                            if let Err(e) = std::fs::write(
+                                loader_version_dir.join(crate::utils::VERSION_TIMESTAMP_FILE),
+                                &timestamp_tag_for_task,
+                            ) {
+                                loader_errors.push(format!(
+                                    "{} {}: 写入时间戳标记失败: {}",
+                                    spec.loader.display_name(),
+                                    spec.loader_version,
+                                    e
+                                ));
+                            }
 
                             // 安装 Fabric 加载器时自动安装 Fabric API (与 PCL 行为一致).
                             // 未隔离版本的游戏只读取全局 mods 目录, 因此写入 global 实例.
@@ -883,21 +1074,8 @@ pub async fn download_version(
         // - 有加载器安装失败 → emit "failed" 携带汇总错误信息
         // 前端收到 "completed" 后会刷新版本列表 (versionStore.loadVersions),
         // 此时所有加载器版本已写入数据库, 可正确显示.
-        // 全新安装: 清理同 ID 版本遗留的实例模组, 避免新版本继承旧模组
-        if cleanup_instance_mods {
-            let stale_mods = data_dir_for_thread
-                .join("versions")
-                .join(&vid_for_thread)
-                .join("mods");
-            if stale_mods.exists() {
-                info!("全新安装, 清理旧版本残留模组目录: {:?}", stale_mods);
-                let _ = std::fs::remove_dir_all(&stale_mods);
-            }
-            let db_guard = db_arc_for_thread.lock();
-            if let Some(db) = db_guard.as_ref() {
-                let _ = db.delete_mods_by_instance(&vid_for_thread);
-            }
-        }
+        // 依赖前置版本不落库为可见版本, 只保留它的目录; 加载器安装失败时
+        // 原版版本必须可见, 否则用户看不到任何东西.
 
         // 步骤6.5: 全部流程结束后才落库并写入完成标记.
         // 加载器安装失败时仍保存原版版本 (否则原版因 dependency_only 被隐藏, 用户看不到任何版本),
@@ -912,18 +1090,25 @@ pub async fn download_version(
             let db_guard = db_arc_for_thread.lock();
             if let Some(db_manager) = db_guard.as_ref() {
                 match db_manager.save_version(&version_data) {
-                    Ok(_) => info!("[downloader] Version saved to database: {}", vid_for_thread),
-                    Err(e) => error!("[downloader] Failed to save version to database: {}", e),
+                    Ok(_) => info!("[downloader] Version saved to database: {}", final_vanilla_id),
+                    Err(e) => {
+                        error!("[downloader] Failed to save version to database: {}", e);
+                        loader_errors.push(format!("写入版本记录失败: {}", e));
+                    }
                 }
+            } else {
+                loader_errors.push("写入版本记录失败: 数据库未初始化".to_string());
             }
         }
 
         // 完成标记: 扫描时用它区分"完整可启动"与"下载中断残留的半成品"
-        let _ = std::fs::write(
-            version_dir.join(".zty-complete"),
+        if let Err(e) = std::fs::write(
+            final_version_dir.join(".zty-complete"),
             chrono::Utc::now().to_rfc3339(),
-        );
-        let _ = std::fs::remove_file(version_dir.join(".zty-incomplete"));
+        ) {
+            loader_errors.push(format!("写入版本完成标记失败: {}", e));
+        }
+        let _ = std::fs::remove_file(final_version_dir.join(".zty-incomplete"));
 
         if loader_errors.is_empty() {
             info!("[downloader] 所有任务完成, 通知前端 completed");
@@ -946,7 +1131,7 @@ pub async fn download_version(
                 progress: None,
                 total: None,
                 speed: 0.0, eta: 0,
-                error: Some(format!("模组加载器安装失败: {}", combined)),
+                error: Some(format!("安装失败: {}", combined)),
             });
         }
 
@@ -967,6 +1152,14 @@ pub async fn download_version(
                 if !version_already_exists && version_dir_for_error.exists() {
                     let _ = std::fs::remove_dir_all(&version_dir_for_error);
                 }
+                if unique_dir_for_error.exists()
+                    && (!version_already_exists
+                        || std::fs::read_dir(&unique_dir_for_error)
+                            .map(|mut it| it.next().is_none())
+                            .unwrap_or(false))
+                {
+                    let _ = std::fs::remove_dir_all(&unique_dir_for_error);
+                }
                 // 写回失败状态 (取消状态不会被覆盖), 供刷新页面后查询
                 manager_for_monitor.mark_failed(&vid_for_error, e.clone());
                 let _ = app_for_error.emit("version-download-progress", DownloadProgressResponse {
@@ -986,6 +1179,14 @@ pub async fn download_version(
                 tracing::error!("版本 {} 下载任务异常: {}", vid_for_error, err_msg);
                 if !version_already_exists && version_dir_for_error.exists() {
                     let _ = std::fs::remove_dir_all(&version_dir_for_error);
+                }
+                if unique_dir_for_error.exists()
+                    && (!version_already_exists
+                        || std::fs::read_dir(&unique_dir_for_error)
+                            .map(|mut it| it.next().is_none())
+                            .unwrap_or(false))
+                {
+                    let _ = std::fs::remove_dir_all(&unique_dir_for_error);
                 }
                 manager_for_monitor.mark_failed(&vid_for_error, err_msg.clone());
                 let _ = app_for_error.emit("version-download-progress", DownloadProgressResponse {
@@ -1356,6 +1557,18 @@ pub async fn scan_local_versions(
         }
     }
 
+    // 版本 ID 尾部的时间戳只用于区分目录, 前端展示统一用去掉后缀的 display_id
+    for value in result_map.values_mut() {
+        let vid = value
+            .get("version_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string();
+        value["display_id"] = serde_json::Value::String(
+            crate::utils::version_display_id(&vid),
+        );
+    }
+
     // 按 release_time 降序排序
     let mut result: Vec<serde_json::Value> = result_map.into_values().collect();
     result.sort_by(|a, b| {
@@ -1367,6 +1580,25 @@ pub async fn scan_local_versions(
     Ok(result)
 }
 
+fn remove_dir_all_checked(dir: &std::path::Path, label: &str) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(format!("{} 不是普通目录（可能为符号链接），拒绝删除: {:?}", label, dir));
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Err(format!("{} 是重解析点/联接，拒绝删除: {:?}", label, dir));
+                }
+            }
+        }
+        Err(_) => return Ok(()),
+    }
+    std::fs::remove_dir_all(dir).map_err(|e| format!("{}失败: {}", label, e))
+}
+
 /// 删除版本: 同时清理数据库记录、游戏版本目录与该版本的隔离数据目录。
 #[tauri::command]
 pub async fn delete_version(
@@ -1374,6 +1606,23 @@ pub async fn delete_version(
     db_state: State<'_, DatabaseAppState>,
     config_state: State<'_, crate::commands::config::AppState>,
 ) -> Result<(), String> {
+    crate::utils::validate_version_id(&version_id)?;
+    {
+        let guard = db_state.inner().database.lock();
+        if let Some(manager) = guard.as_ref() {
+            let dependents = manager
+                .get_versions_inheriting(&version_id)
+                .map_err(|e| e.to_string())?;
+            if !dependents.is_empty() {
+                return Err(format!(
+                    "无法删除：版本 {} 被 {} 个版本继承（{}），请先删除这些版本",
+                    version_id,
+                    dependents.len(),
+                    dependents.join("、")
+                ));
+            }
+        }
+    }
     // 从配置读取游戏目录
     let game_directory = {
         let config = config_state.config_manager.get_config().map_err(|e| e.to_string())?;
@@ -1392,27 +1641,25 @@ pub async fn delete_version(
     let db = db_state.inner().database.clone();
     tokio::task::spawn_blocking(move || {
         // 1. 删除文件系统版本目录
-        if version_dir.exists() {
+        if version_dir.exists() || std::fs::symlink_metadata(&version_dir).is_ok() {
             info!("删除版本目录: {:?}", version_dir);
-            std::fs::remove_dir_all(&version_dir)
-                .map_err(|e| format!("删除版本目录失败: {}", e))?;
+            remove_dir_all_checked(&version_dir, "删除版本目录")?;
         }
 
         // 2. 删除隔离实例目录 (与版本目录重合时避免重复删除)
-        if instance_dir != version_dir && instance_dir.exists() {
+        if instance_dir != version_dir && (instance_dir.exists() || std::fs::symlink_metadata(&instance_dir).is_ok()) {
             info!("删除隔离实例目录: {:?}", instance_dir);
-            std::fs::remove_dir_all(&instance_dir)
-                .map_err(|e| format!("删除隔离实例目录失败: {}", e))?;
+            remove_dir_all_checked(&instance_dir, "删除隔离实例目录")?;
         }
 
         // 2.1 旧版隔离目录 (ZTY/versions/<id>) 一并清理
         let legacy_instance_dir = crate::utils::legacy_instance_data_dir(&version_id);
         if legacy_instance_dir != version_dir
             && legacy_instance_dir != instance_dir
-            && legacy_instance_dir.exists()
+            && (legacy_instance_dir.exists() || std::fs::symlink_metadata(&legacy_instance_dir).is_ok())
         {
             info!("删除旧版隔离目录: {:?}", legacy_instance_dir);
-            let _ = std::fs::remove_dir_all(&legacy_instance_dir);
+            let _ = remove_dir_all_checked(&legacy_instance_dir, "删除旧版隔离目录");
         }
 
         // 3. 删除数据库记录 (版本 + 该实例的模组/预设)
@@ -1469,19 +1716,9 @@ pub async fn copy_version(
     db_state: State<'_, DatabaseAppState>,
     config_state: State<'_, crate::commands::config::AppState>,
 ) -> Result<(), String> {
+    crate::utils::validate_version_id(&version_id)?;
     let new_id = new_version_id.trim().to_string();
-    if new_id.is_empty() {
-        return Err("新版本名称不能为空".to_string());
-    }
-    if new_id.starts_with('.') || new_id.contains("..") {
-        return Err("新版本名称不合法".to_string());
-    }
-    if new_id
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-    {
-        return Err("新版本名称不能包含 \\ / : * ? \" < > | 等字符".to_string());
-    }
+    crate::utils::validate_version_id(&new_id)?;
     if new_id == version_id {
         return Err("新版本名称不能与原版本相同".to_string());
     }

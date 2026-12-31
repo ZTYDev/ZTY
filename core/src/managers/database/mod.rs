@@ -545,6 +545,21 @@ impl DatabaseManager {
         Ok(())
     }
 
+    pub fn get_versions_inheriting(&self, parent_id: &str) -> Result<Vec<String>, DatabaseError> {
+        let conn = self.get_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT version_id FROM versions WHERE inherits_from = ?1")
+            .map_err(|e| DatabaseError::QueryFailed(e))?;
+        let rows = stmt
+            .query_map([parent_id], |row| row.get::<_, String>(0))
+            .map_err(|e| DatabaseError::QueryFailed(e))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(|e| DatabaseError::QueryFailed(e))?);
+        }
+        Ok(ids)
+    }
+
     // Account management
     pub fn save_account(&self, account: &serde_json::Value) -> Result<(), DatabaseError> {
         let conn = self.get_connection()?;
@@ -1592,5 +1607,48 @@ impl Drop for DatabaseManager {
                 error!("Drop 时关闭数据库连接失败: {}", e);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod account_privacy_tests {
+    use super::DatabaseManager;
+
+    #[test]
+    fn get_all_accounts_never_returns_token_columns() {
+        let dir = std::env::temp_dir().join(format!(
+            "zty-db-privacy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = DatabaseManager::new(dir.clone());
+        db.initialize().unwrap();
+        {
+            let conn = db.get_connection().unwrap();
+            conn.execute(
+                "INSERT INTO accounts (account_type, username, uuid, access_token, refresh_token, profile_name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                rusqlite::params![
+                    "microsoft",
+                    "tester",
+                    "00000000-0000-0000-0000-000000000001",
+                    "secret-access-token",
+                    "secret-refresh-token",
+                    "tester",
+                    "2026-01-01T00:00:00Z",
+                    "2026-01-01T00:00:00Z",
+                ],
+            )
+            .unwrap();
+        }
+        let accounts = db.get_all_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        let object = accounts[0].as_object().unwrap();
+        assert!(!object.contains_key("access_token"));
+        assert!(!object.contains_key("refresh_token"));
+        let serialized = accounts[0].to_string();
+        assert!(!serialized.contains("secret-access-token"));
+        assert!(!serialized.contains("secret-refresh-token"));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
