@@ -51,6 +51,12 @@
 
     <WindowResizeHandles />
 
+    <UpdateAnnouncement
+      v-if="updateAnnounce"
+      :info="updateAnnounce"
+      @close="updateAnnounce = null"
+    />
+
     <!-- 背景音乐悬浮控制条: 开启后跨页面持续播放, 可拖动, 仅手动关闭 -->
     <div
       v-if="musicEnabled && musicCurrentTrack"
@@ -222,8 +228,10 @@ import { useAccountStore } from '@/stores/account'
 import { useModStore } from '@/stores/mod'
 import { useSystemStore } from '@/stores/system'
 import { initDatabase, initProcessManager, getDataDir, createTestData, syncLocalMods } from '@/api'
+import { checkLauncherUpdate, type LauncherUpdateInfo } from '@/api'
 import SakuraParticles from '@/components/SakuraParticles.vue'
 import WindowResizeHandles from '@/components/WindowResizeHandles.vue'
+import UpdateAnnouncement from '@/components/UpdateAnnouncement.vue'
 import OnboardingHost from '@/onboarding/OnboardingHost.vue'
 import { useOnboarding } from '@/utils/onboarding'
 import { useDiyEffects } from '@/composables/useDiyEffects'
@@ -260,6 +268,29 @@ const appError = ref<string | null>(null)
 const isInitializing = ref(true)
 const showDebug = ref(false)
 const initStep = ref('开始')
+
+const updateAnnounce = ref<LauncherUpdateInfo | null>(null)
+let pendingAnnounce: LauncherUpdateInfo | null = null
+
+async function checkUpdateOnStartup() {
+  try {
+    const info = await checkLauncherUpdate()
+    if (!info.configured || !info.has_update) return
+    if (showOnboarding.value) {
+      pendingAnnounce = info
+      return
+    }
+    updateAnnounce.value = info
+  } catch (e) {
+    console.warn('启动时检查更新失败:', e)
+  }
+}
+
+watch(showOnboarding, (open) => {
+  if (open || !pendingAnnounce) return
+  updateAnnounce.value = pendingAnnounce
+  pendingAnnounce = null
+})
 
 // 隐藏调试功能 (~ 键): 临时修改应用时间, 用于预览节日/周年标题
 const {
@@ -904,6 +935,7 @@ onMounted(async () => {
   await doInit()
   // 配置加载完成后再次确认 (以持久化配置为准)
   await applyStartMinimized()
+  void checkUpdateOnStartup()
   // 恢复上次开启的背景音乐 (不受初始化结果影响)
   void musicPlayer.restore()
   try {

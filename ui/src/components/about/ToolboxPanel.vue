@@ -482,7 +482,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import ServerHostPanel from '@/components/tools/ServerHostPanel.vue'
 import FrpPanel from '@/components/tools/FrpPanel.vue'
 import McpPanel from '@/components/tools/McpPanel.vue'
@@ -499,6 +499,7 @@ const ASSISTANT_STORAGE_KEY = 'zty-ai-assistant-config'
 const { openAiPanel } = useAiAssistant()
 
 const router = useRouter()
+const route = useRoute()
 
 const props = defineProps<{
   /** 竖向导航「更多」树里选中的分类 id; 为空时显示分类目录 */
@@ -683,6 +684,7 @@ const currentEntries = computed<CategoryEntry[]>(() => {
 function openCategory(title: string) {
   activeTool.value = ''
   activeCategory.value = title
+  syncQuery('')
 }
 
 // ===== 顶部小工具: 今日人品 / 内存优化 / 千万别点 =====
@@ -815,6 +817,12 @@ function closePrank() {
 function resetToolbox() {
   activeTool.value = ''
   activeCategory.value = null
+  if (route.path !== '/toolbox') return
+  if (!route.query.cat && !route.query.tool) return
+  const query = { ...route.query } as Record<string, string | string[] | null | undefined>
+  query.cat = undefined
+  query.tool = undefined
+  void router.replace({ path: '/toolbox', query })
 }
 
 onMounted(() => {
@@ -838,12 +846,31 @@ onUnmounted(() => {
   if (memResetTimer) clearTimeout(memResetTimer)
 })
 
+function categoryIdOf(title: string | null): string {
+  const found = TOOLBOX_CATEGORIES.find((item) => item.label === title)
+  return found?.id ?? (String(props.category || '') || TOOLBOX_CATEGORIES[0].id)
+}
+
+/** 页面模式下让地址栏跟上当前分类/工具, 避免「更多」浮层高亮与页面实际内容不一致 */
+function syncQuery(tool: ToolId) {
+  if (route.path !== '/toolbox') return
+  const cat = categoryIdOf(activeCategory.value)
+  const sameCat = String(route.query.cat || '') === cat
+  const sameTool = String(route.query.tool || '') === (tool || '')
+  if (sameCat && sameTool) return
+  const query = { ...route.query } as Record<string, string | string[] | null | undefined>
+  query.cat = cat
+  query.tool = tool || undefined
+  void router.replace({ path: '/toolbox', query })
+}
+
 function goPage(path: string) {
   void router.push(path)
 }
 
 function enterTool(id: ToolId) {
   activeTool.value = id
+  syncQuery(id)
   if (id === 'music' && musicEnabled.value) {
     void music.refreshTracks()
   }
@@ -851,6 +878,7 @@ function enterTool(id: ToolId) {
 
 function exitTool() {
   activeTool.value = ''
+  syncQuery('')
 }
 
 /**

@@ -675,6 +675,32 @@ impl DatabaseManager {
         Ok(())
     }
 
+    /// 统计旧版残留在 accounts 表里的微软/摩江账号行数。
+    /// 这些行没有令牌, 凭据早已搬到 ms_accounts.json, 留着只会被当成"幽灵账号"。
+    pub fn count_legacy_official_accounts(&self) -> Result<usize, DatabaseError> {
+        let conn = self.get_connection()?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM accounts WHERE lower(account_type) IN ('microsoft', 'mojang')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| DatabaseError::QueryFailed(e))?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// 清理旧版残留的微软/摩江账号行，返回实际删除条数。
+    pub fn purge_legacy_official_accounts(&self) -> Result<usize, DatabaseError> {
+        let conn = self.get_connection()?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM accounts WHERE lower(account_type) IN ('microsoft', 'mojang')",
+                [],
+            )
+            .map_err(|e| DatabaseError::QueryFailed(e))?;
+        Ok(deleted)
+    }
+
     // Mod management
     pub fn save_mod(&self, mod_data: &serde_json::Value) -> Result<(), DatabaseError> {
         let conn = self.get_connection()?;

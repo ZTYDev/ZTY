@@ -13,6 +13,7 @@ import router from './router'
 import { vSlidingPill } from './directives/slidingPill'
 import { tooltipDirective } from './shims/modrinth-ui/directives/tooltip'
 import { applyUiLayout, syncUiLayoutFromBackend, type UiLayoutMode } from './utils/uiLayout'
+import { useAccountStore } from './stores/account'
 import { initSmoothTabs } from './utils/smoothTabs'
 import './style.css'
 import './styles/axolotl-icons.css'
@@ -42,6 +43,26 @@ async function watchBackendLayout() {
 }
 
 /**
+ * 旧账号迁移完成通知。
+ *
+ * 后端把 accounts.json 合并进 ms_accounts.json 的动作挪到了后台线程，
+ * 完成时广播 accounts-migrated，这里在最早时机注册监听并重载账号列表，
+ * 否则账号页可能先读到迁移前的空列表。浏览器调试环境没有事件系统，直接跳过。
+ */
+function watchAccountsMigrated(loadAccounts: () => Promise<void>) {
+  void (async () => {
+    try {
+      const { listen } = await import('@tauri-apps/api/event')
+      await listen<number>('accounts-migrated', () => {
+        void loadAccounts()
+      })
+    } catch {
+      // 没有 Tauri 事件系统时忽略
+    }
+  })()
+}
+
+/**
  * 布局事实来源在后端 config.toml, 挂载前先同步一次。
  *
  * 用 localStorage 的缓存值先渲染, 读到后端值再纠正, 可以避免首帧空白,
@@ -52,7 +73,8 @@ async function bootstrap() {
 
   const app = createApp(App)
 
-  app.use(createPinia())
+  const pinia = createPinia()
+  app.use(pinia)
   app.use(router)
   app.use(PrimeVue)
   app.use(ToastService)
@@ -62,6 +84,8 @@ async function bootstrap() {
   app.directive('tooltip', tooltipDirective)
 
   app.mount('#app')
+
+  watchAccountsMigrated(() => useAccountStore().loadAccounts())
 
   // 三套布局的导航标签与页面标签栏统一使用滑动胶囊
   initSmoothTabs()

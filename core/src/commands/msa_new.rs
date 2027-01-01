@@ -611,3 +611,25 @@ pub struct AccountTokenInfo {
     pub username: String,
     pub xbox_user_hash: String,
 }
+
+#[command]
+pub fn generate_offline_uuid(username: String) -> String {
+    use md5::{Digest, Md5};
+
+    let input = format!("OfflinePlayer:{}", username);
+    let mut hasher = Md5::new();
+    hasher.update(input.as_bytes());
+    let mut hash: [u8; 16] = hasher.finalize().into();
+
+    hash[6] = (hash[6] & 0x0F) | 0x30;
+    hash[8] = (hash[8] & 0x3F) | 0x80;
+
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]),
+        u16::from_be_bytes([hash[4], hash[5]]),
+        u16::from_be_bytes([hash[6], hash[7]]),
+        u16::from_be_bytes([hash[8], hash[9]]),
+        u64::from_be_bytes([hash[10], hash[11], hash[12], hash[13], hash[14], hash[15], 0, 0]) >> 16,
+    )
+}

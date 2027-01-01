@@ -114,6 +114,8 @@ export interface Account {
   expires_at?: string | null
   /** 账号头像 URL (皮肤头部正面图), 失败时由前端回退到首字母色块 */
   avatarUrl?: string
+  /** 仅存在于旧 SQLite 账号表、ms_accounts.json 中已无对应凭据的微软账号, 必须重新登录才能使用 */
+  needs_relogin?: boolean
 }
 
 export const useAccountStore = defineStore('account', () => {
@@ -122,18 +124,23 @@ export const useAccountStore = defineStore('account', () => {
   const loading = ref(false)
   const error = ref<string | null>(null)
 
-  const selectedAccount = computed(() =>
-    accounts.value.find(a => a.uuid === selectedAccountId.value) || null
-  )
+  // 选中键优先按 id(皮肤站账号带 server_url 复合键)匹配, 再退回裸 uuid,
+  // 避免微软账号与皮肤站账号 UUID 相同时把另一个账号当成当前账号
+  const resolveTarget = (key: string | null): Account | null => {
+    if (!key) return null
+    return (
+      accounts.value.find(a => a.id === key) ||
+      accounts.value.find(a => a.uuid === key) ||
+      null
+    )
+  }
+
+  const selectedAccount = computed(() => resolveTarget(selectedAccountId.value))
 
   const activeAccount = computed(() => {
-    const official = accounts.value.find(
-      a => a.active && (a.account_type === 'microsoft' || a.account_type === 'mojang')
-    )
-    if (official) return official
-    const station = accounts.value.find(a => a.active && a.account_type === 'yggdrasil')
-    if (station) return station
-    return accounts.value.find(a => a.active) || null
+    const bySelection = resolveTarget(selectedAccountId.value)
+    if (bySelection && !bySelection.needs_relogin) return bySelection
+    return accounts.value.find(a => a.active && !a.needs_relogin) || null
   })
 
   async function loadAccounts() {
@@ -188,6 +195,9 @@ export const useAccountStore = defineStore('account', () => {
           uuidSet.add(uuid)
           const accountType = acc.account_type || acc.type || 'offline'
           const username = acc.username || acc.name
+          // 走到这里的微软/摩江账号, 说明 ms_accounts.json 里已经没有它的凭据,
+          // 拿不到 access_token 就无法启动游戏, 只能标记为需要重新登录, 且永不参与选中.
+          const orphanOfficial = accountType === 'microsoft' || accountType === 'mojang'
           const partial = {
             account_type: accountType,
             username,
@@ -200,7 +210,9 @@ export const useAccountStore = defineStore('account', () => {
             username,
             type: accountType,
             account_type: accountType,
-            active: acc.is_selected || acc.active || false,
+            active: orphanOfficial ? false : (acc.is_selected || acc.active || false),
+            is_selected: orphanOfficial ? false : (acc.is_selected || acc.active || false),
+            needs_relogin: orphanOfficial || undefined,
             avatarUrl: resolveAvatarUrl(partial),
           } as Account)
         }
@@ -239,49 +251,47 @@ export const useAccountStore = defineStore('account', () => {
         }
       }
 
-      const hasOfficialSelection = !!msResult.selected_uuid
-      const hasStationSelection = !!yggResult.selected
-      if (hasOfficialSelection || hasStationSelection) {
-        for (const acc of merged) {
-          const type = acc.account_type
-          const isStation = type === 'yggdrasil'
-          const isOfficial = type === 'microsoft' || type === 'mojang'
-          if (hasOfficialSelection && !isOfficial) {
-            acc.active = false
-            acc.is_selected = false
-          } else if (!hasOfficialSelection && hasStationSelection && !isStation) {
-            acc.active = false
-            acc.is_selected = false
-          }
-        }
-      }
-
       accounts.value = merged
 
-      // UI-08 修复: 同步选中状态, 包括 selected_uuid 为 null 的情况
-      // 旧代码缺少 else 分支, 后端取消选中时前端仍保留旧 selectedAccountId, 导致前后端不一致
-      // 优先 MSA 选中, 其次 Yggdrasil 选中, 最后离线账号
-      if (msResult.selected_uuid) {
-        selectedAccountId.value = msResult.selected_uuid
-      } else if (yggResult.selected) {
-        // Yggdrasil 选中是 [server_url, uuid] 元组
-        const yggSelected = yggResult.selected
-        const yggAcc = merged.find(a =>
-          a.account_type === 'yggdrasil' &&
-          a.server_url === yggSelected[0] &&
-          a.uuid === yggSelected[1]
+      const resolveSelected = (): Account | null => {
+        const official = merged.find(
+          a =>
+            !!msResult.selected_uuid &&
+            a.uuid === msResult.selected_uuid &&
+            !a.needs_relogin &&
+            (a.account_type === 'microsoft' || a.account_type === 'mojang')
         )
-        selectedAccountId.value = yggAcc?.uuid || null
-        // 同步 active 状态
-        for (const a of merged) {
-          if (a.account_type === 'yggdrasil') {
-            a.active = a.uuid === (yggAcc?.uuid) && a.server_url === yggSelected[0]
-          }
+        if (official) return official
+
+        if (yggResult.selected) {
+          const [stationUrl, stationUuid] = yggResult.selected
+          const station = merged.find(
+            a =>
+              a.account_type === 'yggdrasil' &&
+              a.server_url === stationUrl &&
+              a.uuid === stationUuid
+          )
+          if (station) return station
         }
-      } else {
-        // 后端已取消选中, 前端也清空
-        selectedAccountId.value = null
+
+        const offline = merged.find(
+          a =>
+            !a.needs_relogin &&
+            a.account_type !== 'microsoft' &&
+            a.account_type !== 'mojang' &&
+            a.account_type !== 'yggdrasil' &&
+            (a.is_selected || a.active)
+        )
+        return offline || null
       }
+
+      const current = resolveSelected()
+      for (const acc of merged) {
+        const on = current !== null && acc === current
+        acc.active = on
+        acc.is_selected = on
+      }
+      selectedAccountId.value = current?.id ?? null
     } catch (e) {
       error.value = e instanceof Error ? e.message : String(e)
     } finally {
@@ -306,8 +316,9 @@ export const useAccountStore = defineStore('account', () => {
     await loadAccounts()
   }
 
-  async function deleteAccount(uuid: string) {
-    const target = accounts.value.find(a => a.uuid === uuid)
+  async function deleteAccount(key: string) {
+    const target = resolveTarget(key)
+    const uuid = target?.uuid || key
     const accountType = target?.account_type || target?.type || 'offline'
 
     if (accountType === 'microsoft') {
@@ -338,15 +349,20 @@ export const useAccountStore = defineStore('account', () => {
       await api.deleteAccount(uuid)
     }
 
-    if (selectedAccountId.value === uuid) {
+    if (selectedAccountId.value === key || selectedAccountId.value === target?.id) {
       selectedAccountId.value = null
     }
     await loadAccounts()
   }
 
-  async function setActiveAccount(uuid: string) {
-    const target = accounts.value.find(a => a.uuid === uuid)
+  async function setActiveAccount(key: string) {
+    const target = resolveTarget(key)
+    if (target?.needs_relogin) {
+      throw new Error('该微软账号的本地凭据已丢失，请重新登录后再选择')
+    }
     const accountType = target?.account_type || target?.type || 'offline'
+    const uuid = target?.uuid || key
+    const targetId = target?.id || key
 
     if (accountType === 'microsoft') {
       // 使用新 MSA 选中命令
@@ -389,26 +405,19 @@ export const useAccountStore = defineStore('account', () => {
       const updates = accounts.value
         .filter(acc => acc.account_type !== 'microsoft')
         .filter(acc => acc.account_type !== 'yggdrasil')
-        .filter(acc => acc.uuid === uuid || acc.is_selected || acc.active)
+        .filter(acc => acc.id === targetId || acc.is_selected || acc.active)
         .map(acc => api.saveAccount({
           ...acc,
-          is_selected: acc.uuid === uuid,
-          active: acc.uuid === uuid
+          is_selected: acc.id === targetId,
+          active: acc.id === targetId
         }).catch(() => {}))
       await Promise.all(updates)
 
       // UI-07 修复: 仅当存在微软账号时才清除 MSA 选中状态
       // 旧代码使用魔法值 '__none__', 现改用专用 api.msaClearSelection 函数封装
-      const hasMicrosoftAccount = accounts.value.some(a => a.account_type === 'microsoft')
-      if (hasMicrosoftAccount) {
-        try { await api.msaClearSelection() } catch (_) { /* 忽略 */ }
-      }
+      try { await api.msaClearSelection() } catch (_) { /* 忽略 */ }
 
-      // 清空 Yggdrasil 选中
-      const hasYggdrasilAccount = accounts.value.some(a => a.account_type === 'yggdrasil')
-      if (hasYggdrasilAccount) {
-        try { await api.yggdrasilClearSelection() } catch (_) { /* 忽略 */ }
-      }
+      try { await api.yggdrasilClearSelection() } catch (_) { /* 忽略 */ }
     }
 
     await loadAccounts()

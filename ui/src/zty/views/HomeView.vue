@@ -72,6 +72,17 @@
       </div>
     </section>
 
+    <!-- 常用功能直达 -->
+    <div class="hero-shortcuts">
+      <button class="hero-chip" @click="$router.push('/mods')"><i class="pi pi-ax-blocks"></i><span>模组</span></button>
+      <button class="hero-chip" @click="$router.push('/packs')"><i class="pi pi-sun"></i><span>光影</span></button>
+      <button class="hero-chip" @click="$router.push('/logs')"><i class="pi pi-file"></i><span>日志</span></button>
+      <button class="hero-chip" @click="$router.push('/screenshots')"><i class="pi pi-image"></i><span>截图</span></button>
+      <button class="hero-chip" @click="$router.push('/blueprint')"><i class="pi pi-ax-blocks"></i><span>3D 蓝图</span></button>
+      <button class="hero-chip" @click="$router.push({ path: '/toolbox', query: { cat: 'smart', tool: 'ai-assistant' } })"><i class="pi pi-sparkles"></i><span>AI 助手</span></button>
+      <button class="hero-chip" @click="$router.push({ path: '/toolbox', query: { cat: 'server', tool: 'server-host' } })"><i class="pi pi-server"></i><span>开服</span></button>
+    </div>
+
     <!-- 统计卡片 -->
     <div class="stats-grid">
       <div class="stat-card">
@@ -1091,6 +1102,39 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
+}
+
+.hero-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-secondary);
+}
+
+.hero-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  min-height: 32px;
+  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+}
+
+.hero-chip:hover {
+  border-color: var(--accent, #3b82f6);
+  color: var(--text-primary);
+  transform: translateY(-1px);
 }
 
 .hot-slot {

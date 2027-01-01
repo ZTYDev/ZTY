@@ -1,4 +1,3 @@
-pub mod accounts;
 pub mod ai_assistant;
 pub mod ai_crash;
 pub mod app;
@@ -22,7 +21,6 @@ pub mod mod_platform;
 pub mod mod_sync;
 pub mod mod_translation;
 pub mod mods;
-pub mod ms_auth;
 pub mod msa_new;
 pub mod music;
 pub mod netplay;
@@ -47,7 +45,6 @@ pub mod wiki;
 pub mod world_backup;
 pub mod yggdrasil;
 
-pub use accounts::*;
 pub use app::*;
 pub use blueprint::*;
 pub use config::*;
@@ -67,7 +64,6 @@ pub use mod_loader::*;
 pub use mod_platform::*;
 pub use mod_sync::*;
 pub use mods::*;
-pub use ms_auth::*;
 pub use music::*;
 pub use netplay::*;
 pub use offline_skin::*;

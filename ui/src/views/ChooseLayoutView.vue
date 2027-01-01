@@ -14,8 +14,8 @@ const router = useRouter()
 
 const entering = ref<UiLayoutMode | null>(null)
 
-// 默认高亮美西螈: 它是当前已经打磨过的默认界面
-const preview = ref<UiLayoutMode>('axolotl')
+// 默认高亮 ZTY 布局: 它是启动器原本的结构, 也是主布局
+const preview = ref<UiLayoutMode>('zty')
 
 function previewOf(value: UiLayoutMode) {
   preview.value = value

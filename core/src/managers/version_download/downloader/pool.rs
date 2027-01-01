@@ -95,6 +95,22 @@ impl Drop for ConnectionPermit {
     }
 }
 
+static GLOBAL_POOL: once_cell::sync::OnceCell<Arc<ConnectionPool>> = once_cell::sync::OnceCell::new();
+
+/// 全进程共享的连接池: 上限取 DownloadEngineOptions 的 max_global_connections (64)。
+///
+/// 每个文件流、每个分片都要先拿到许可, 所以并发总量由这里兜底, 不再依赖各调用点
+/// 自己 new 一个 Semaphore。
+pub fn global_connection_pool() -> Arc<ConnectionPool> {
+    GLOBAL_POOL
+        .get_or_init(|| {
+            Arc::new(ConnectionPool::new(
+                super::options::DownloadEngineOptions::default_global_connection_limit(),
+            ))
+        })
+        .clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

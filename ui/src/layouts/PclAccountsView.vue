@@ -28,7 +28,7 @@
           v-for="account in accountStore.accounts"
           :key="accountKey(account)"
           class="pcl-account"
-          :class="{ active: isActive(account) }"
+          :class="{ active: isActive(account), 'needs-relogin': account.needs_relogin }"
         >
           <div class="pcl-account-avatar">
             <img v-if="account.avatarUrl" :src="account.avatarUrl" alt="" @error="onAvatarError(account)" />
@@ -41,6 +41,7 @@
               <span class="pcl-tag" :class="typeClass(account)">{{ typeLabel(account) }}</span>
               <span v-if="isActive(account)" class="pcl-tag on">当前使用</span>
               <span v-if="isExpired(account)" class="pcl-tag warn">登录已过期</span>
+              <span v-if="account.needs_relogin" class="pcl-tag warn" title="本地令牌已丢失, 需要重新登录一次">需重新登录</span>
             </div>
             <small class="pcl-account-sub">
               {{ account.uuid }}
@@ -53,7 +54,7 @@
 
           <div class="pcl-account-actions">
             <button
-              v-if="!isActive(account)"
+              v-if="!isActive(account) && !account.needs_relogin"
               type="button"
               class="pcl-mini-btn"
               :disabled="busy === 'select:' + accountKey(account)"
@@ -425,8 +426,8 @@ async function setActive(account: Account) {
   const key = accountKey(account)
   busy.value = `select:${key}`
   try {
-    await accountStore.setActiveAccount(account.uuid)
-    accountStore.selectAccount(account.uuid)
+    await accountStore.setActiveAccount(account.id ?? account.uuid)
+    accountStore.selectAccount(account.id ?? account.uuid)
     setMessage(`已切换到 ${account.username || account.name || '账号'}`)
   } catch (e) {
     setMessage(errorText(e, '切换账号失败'), 'error')
@@ -461,7 +462,7 @@ async function remove(account: Account) {
   const key = accountKey(account)
   busy.value = `delete:${key}`
   try {
-    await accountStore.deleteAccount(account.uuid)
+    await accountStore.deleteAccount(account.id ?? account.uuid)
     setMessage(`已删除 ${name}`)
   } catch (e) {
     setMessage(errorText(e, '删除账号失败'), 'error')
@@ -773,6 +774,10 @@ onUnmounted(() => {
 .pcl-account.active {
   border-color: #4890f5;
   background: #f3f8ff;
+}
+
+.pcl-account.needs-relogin {
+  opacity: 0.72;
 }
 
 .pcl-account-avatar {

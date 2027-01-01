@@ -56,9 +56,68 @@
         </nav>
 
         <div class="nav-right" data-tauri-drag-region>
-          <button class="icon-btn" @click="showToolbox = true" title="工具箱">
-            <i class="pi pi-briefcase"></i>
-          </button>
+          <div ref="moreWrap" class="nav-more">
+            <button
+              ref="moreBtnEl"
+              type="button"
+              class="icon-btn more-icon-btn"
+              :class="{ 'is-active': moreActive, 'is-open': showMore }"
+              title="更多页面"
+              aria-haspopup="menu"
+              :aria-expanded="showMore"
+              @click="toggleMore"
+            >
+              <i class="pi pi-ellipsis-h"></i>
+            </button>
+
+            <Teleport to="body">
+              <Transition name="more-fade">
+                <div
+                  v-if="showMore"
+                  ref="morePanelEl"
+                  class="more-panel"
+                  :style="moreStyle"
+                  role="menu"
+                  aria-label="更多页面"
+                >
+                  <div class="more-quick">
+                    <router-link
+                      v-for="item in moreQuick"
+                      :key="item.path"
+                      :to="item.path"
+                      class="more-quick-item"
+                      :class="{ active: isMoreItemActive(item) }"
+                      role="menuitem"
+                      @click="showMore = false"
+                    >
+                      <img :src="item.icon" alt="" class="more-icon" />
+                      <span>{{ item.label }}</span>
+                    </router-link>
+                  </div>
+
+                  <div v-for="group in MORE_NAV" :key="group.label" class="more-group">
+                    <span class="more-group-label">{{ group.label }}</span>
+                    <router-link
+                      v-for="item in group.items"
+                      :key="item.path"
+                      :to="item.path"
+                      class="more-item"
+                      :class="{ active: isMoreItemActive(item) }"
+                      role="menuitem"
+                      @click="showMore = false"
+                    >
+                      <img :src="item.icon" alt="" class="more-icon" />
+                      <span class="more-text">
+                        <strong>{{ item.label }}</strong>
+                        <small v-if="item.hint">{{ item.hint }}</small>
+                      </span>
+                    </router-link>
+                  </div>
+                </div>
+              </Transition>
+            </Teleport>
+          </div>
+
           <button class="icon-btn" @click="showShortcutHelp = true" title="键盘快捷键 (Ctrl + /)">
             <i class="pi pi-question-circle"></i>
           </button>
@@ -139,21 +198,6 @@
           <p class="shortcut-hint">在输入框中输入文字时，快捷键不会触发</p>
         </div>
       </div>
-
-      <!-- 工具箱: 与原来一样从标题栏的公文包按钮弹出 -->
-      <div v-if="showToolbox" class="toolbox-overlay" @click.self="showToolbox = false">
-        <div class="toolbox-modal">
-          <div class="toolbox-modal-head">
-            <h3>工具箱</h3>
-            <button class="icon-btn" @click="showToolbox = false" title="关闭">
-              <i class="pi pi-times"></i>
-            </button>
-          </div>
-          <div class="toolbox-modal-body">
-            <ToolboxPanel />
-          </div>
-        </div>
-      </div>
     </div>
   </div>
 </template>
@@ -166,12 +210,12 @@ import AiAssistantPanel from '@/components/AiAssistantPanel.vue'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AccountReloginDialog from '@/components/AccountReloginDialog.vue'
 import DownloadFloating from '@/components/DownloadFloating.vue'
-import ToolboxPanel from '@/components/about/ToolboxPanel.vue'
 import { closeWikiBrowser } from '@/api/wiki'
 import { pageTransitionDuration, pageTransitionSuppressed } from '@/utils/pageTransition'
 import { getBackgroundVideoUrl } from '@/utils/backgroundVideo'
 import { useAccountStore } from '@/stores/account'
 import { MC_ICONS } from '@/utils/mcIcons'
+import { MORE_NAV, PRIMARY_NAV, type NavEntry } from '@/config/navigation'
 import { useLauncherRuntime } from '@/composables/useLauncherRuntime'
 import { usePageMotion } from '@/composables/usePageMotion'
 
@@ -206,6 +250,82 @@ const navItems: NavItem[] = [
   { path: '/settings', label: '设置', icon: 'pi pi-cog' },
   { path: '/about', label: '关于', icon: 'pi pi-info-circle' }
 ]
+
+// ===== 「更多」浮层: 与美西螈共用 MORE_NAV 定义 =====
+const showMore = ref(false)
+const moreWrap = ref<HTMLElement | null>(null)
+const moreBtnEl = ref<HTMLElement | null>(null)
+const morePanelEl = ref<HTMLElement | null>(null)
+const moreStyle = ref<Record<string, string>>({})
+
+function placeMore() {
+  const btn = moreBtnEl.value
+  if (!btn) return
+  const rect = btn.getBoundingClientRect()
+  const width = Math.min(620, window.innerWidth - 24)
+  const left = Math.max(12, window.innerWidth - width - 16)
+  moreStyle.value = {
+    top: `${Math.round(rect.bottom + 10)}px`,
+    left: `${Math.round(left)}px`,
+    width: `${Math.round(width)}px`,
+    maxHeight: `${Math.round(Math.max(220, window.innerHeight - rect.bottom - 24))}px`
+  }
+}
+
+function toggleMore() {
+  if (showMore.value) {
+    showMore.value = false
+    return
+  }
+  placeMore()
+  showMore.value = true
+}
+
+function onMoreResize() {
+  if (showMore.value) placeMore()
+}
+
+function isMoreItemActive(item: NavEntry): boolean {
+  const [path, queryStr] = item.path.split('?')
+  if (route.path !== path) return false
+  if (!queryStr) return true
+  const params = new URLSearchParams(queryStr)
+  return Array.from(params.entries()).every(
+    ([key, value]) => String(route.query[key] ?? '') === value
+  )
+}
+
+const moreQuick = computed(() => {
+  const topPaths = navItems.map((item) => item.path)
+  return PRIMARY_NAV.filter((item) => !topPaths.includes(item.path))
+})
+
+const moreActive = computed(() => {
+  const inQuick = moreQuick.value.some((item) => isMoreItemActive(item))
+  return inQuick || MORE_NAV.some((group) => group.items.some((item) => isMoreItemActive(item)))
+})
+
+function onMorePointerDown(event: PointerEvent) {
+  if (!showMore.value) return
+  const target = event.target as Node | null
+  if (!target) return
+  if (moreBtnEl.value?.contains(target)) return
+  if (morePanelEl.value?.contains(target)) return
+  showMore.value = false
+}
+
+function onMoreKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !showMore.value) return
+  showMore.value = false
+  event.preventDefault()
+}
+
+watch(
+  () => route.path,
+  () => {
+    showMore.value = false
+  }
+)
 
 function isActive(path: string) {
   if (path === '/') return route.path === '/'
@@ -333,9 +453,9 @@ async function closeWindow() {
   }
 }
 
-// ===== 快捷键 / 工具箱 =====
+// ===== 快捷键 =====
 const showShortcutHelp = ref(false)
-const showToolbox = ref(false)
+
 const shortcutList = computed(() => [
   { label: '切换导航页', keys: ['Ctrl', '1 ~ 6'] },
   { label: '运行日志', keys: ['Ctrl', 'L'] },
@@ -392,7 +512,6 @@ function handleGlobalShortcut(event: KeyboardEvent) {
 watch(
   () => route.path,
   (path, previous) => {
-    showToolbox.value = false
     // 仅在"从 Wiki 页离开"时销毁内置 WebView, 避免原生子窗口挡住其它页面
     if (previous === '/wiki' && path !== '/wiki') {
       closeWikiBrowser().catch(() => {})
@@ -410,6 +529,9 @@ onMounted(async () => {
   window.addEventListener('keydown', handleGlobalShortcut)
   window.addEventListener('zty-theme-changed', handleExternalThemeChange)
   window.addEventListener('diy-background-changed', bgHandler)
+  document.addEventListener('pointerdown', onMorePointerDown)
+  window.addEventListener('keydown', onMoreKeydown)
+  window.addEventListener('resize', onMoreResize)
 
   const initialBackground = readBackgroundConfig()
   void applyBackgroundState(initialBackground.bgValue, initialBackground.image)
@@ -438,6 +560,9 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalShortcut)
   window.removeEventListener('zty-theme-changed', handleExternalThemeChange)
   window.removeEventListener('diy-background-changed', bgHandler)
+  document.removeEventListener('pointerdown', onMorePointerDown)
+  window.removeEventListener('keydown', onMoreKeydown)
+  window.removeEventListener('resize', onMoreResize)
   if (currentTheme.value === 'system') {
     window.matchMedia('(prefers-color-scheme: dark)').removeEventListener('change', handleSystemThemeChange)
   }
@@ -770,88 +895,6 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
-/* ===== 更多页面浮层: 从「更多」按钮下方展开 ===== */
-.more-panel {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 50%;
-  z-index: 200;
-  width: min(520px, 80vw);
-  padding: 10px 12px;
-  transform: translateX(-50%);
-  border: 1px solid var(--surface-5);
-  border-radius: var(--radius-lg);
-  background: var(--surface-3);
-  box-shadow: var(--shadow-lg);
-}
-
-.more-group + .more-group {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--surface-5);
-}
-
-.more-group-label {
-  display: block;
-  padding: 0 6px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.more-items {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 2px;
-}
-
-.more-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 8px;
-  border-radius: var(--ctl-radius);
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  text-decoration: none;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.more-item:hover {
-  background: var(--surface-4);
-  color: var(--text-primary);
-}
-
-.more-item.active {
-  background: var(--accent-soft);
-  color: var(--primary);
-}
-
-.more-icon {
-  width: 15px;
-  height: 15px;
-  object-fit: contain;
-  filter: var(--ax-icon-filter, none);
-  opacity: 0.85;
-}
-
-:global(.dark) .more-icon {
-  --ax-icon-filter: invert(1);
-}
-
-.more-fade-enter-active,
-.more-fade-leave-active {
-  transition: opacity 0.15s ease, transform 0.15s ease;
-}
-
-.more-fade-enter-from,
-.more-fade-leave-to {
-  opacity: 0;
-  transform: translateX(-50%) translateY(-6px);
-}
-
 /* ===== 内容区 ===== */
 .main-content {
   position: relative;
@@ -1063,10 +1106,6 @@ onUnmounted(() => {
   .account-chip {
     padding: 0 3px;
   }
-
-  .more-items {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1084,7 +1123,7 @@ onUnmounted(() => {
 /* ===== ZTY 原版顶部导航样式: 覆盖上面美西螈风格的胶囊导航 ===== */
 .top-nav {
   position: relative;
-  z-index: 1;
+  z-index: 30;
   flex: 0 0 auto;
   height: 56px;
   min-width: 0;
@@ -1179,6 +1218,166 @@ onUnmounted(() => {
   font-size: 16px;
 }
 
+/* ===== 「更多」浮层 ===== */
+.nav-more {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.more-icon-btn.is-open,
+.more-icon-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--primary);
+}
+
+.more-panel {
+  position: fixed;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  align-items: start;
+  align-content: start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-lg);
+  z-index: 800;
+}
+
+.more-quick {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.more-quick-item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 6px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  border-radius: var(--ctl-radius);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+
+.more-quick-item:hover {
+  background: var(--bg-tertiary);
+}
+
+.more-quick-item.active {
+  background: var(--accent-soft);
+  color: var(--primary);
+}
+
+.more-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.more-group-label {
+  padding: 2px 8px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+
+.more-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--ctl-radius);
+  color: var(--text-primary);
+  text-decoration: none;
+  font-size: 13px;
+  transition: background-color 0.15s ease;
+}
+
+.more-item:hover {
+  background: var(--bg-tertiary);
+}
+
+.more-item.active {
+  background: var(--accent-soft);
+}
+
+.more-item.active strong {
+  color: var(--primary);
+}
+
+.more-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  object-fit: contain;
+  opacity: 0.85;
+}
+
+:global(.dark) .more-icon {
+  filter: invert(1);
+}
+
+.more-text {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.more-text strong {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.more-text small {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.more-fade-enter-active,
+.more-fade-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.more-fade-enter-from,
+.more-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .more-fade-enter-active,
+  .more-fade-leave-active {
+    transition: none;
+  }
+}
+
 .nav-right .icon-btn {
   width: 32px;
   height: 32px;
@@ -1210,52 +1409,5 @@ onUnmounted(() => {
   .nav-item span {
     display: none;
   }
-}
-
-/* 工具箱弹窗 */
-.toolbox-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 999;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  background: rgba(0, 0, 0, 0.45);
-}
-
-.toolbox-modal {
-  width: min(1080px, 94vw);
-  height: min(760px, 86vh);
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--border);
-  border-radius: var(--panel-radius);
-  background: var(--bg-secondary);
-  box-shadow: var(--shadow-lg);
-  overflow: hidden;
-}
-
-.toolbox-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-primary);
-}
-
-.toolbox-modal-head h3 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.toolbox-modal-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 20px 24px 24px;
 }
 </style>

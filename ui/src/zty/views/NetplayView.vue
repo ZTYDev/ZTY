@@ -9,6 +9,17 @@
             ? 'FRP 房主/访客穿透，不需要信令服务器，房主把房间名与密钥发给好友即可'
             : 'Radmin LAN（原 Radmin VPN）虚拟局域网联机，自动识别虚拟 IP、网络状态并生成 Minecraft 地址' }}
       </p>
+      <div class="header-shortcuts">
+        <button class="header-chip" @click="$router.push({ path: '/toolbox', query: { cat: 'server', tool: 'server-host' } })">
+          <i class="pi pi-server"></i><span>开服务器</span>
+        </button>
+        <button class="header-chip" @click="$router.push({ path: '/toolbox', query: { cat: 'server', tool: 'frp' } })">
+          <i class="pi pi-ax-worlds"></i><span>网络映射</span>
+        </button>
+        <button class="header-chip" @click="$router.push({ path: '/toolbox', query: { cat: 'smart', tool: 'ai-assistant' } })">
+          <i class="pi pi-android"></i><span>联机求助 AI</span>
+        </button>
+      </div>
     </div>
 
     <div class="mode-tabs">
@@ -631,6 +642,32 @@ onUnmounted(() => {
   font-size: 13px;
   line-height: 1.6;
   color: var(--text-secondary);
+}
+
+.header-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.header-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease;
+}
+
+.header-chip:hover {
+  border-color: var(--accent, #22c55e);
+  color: var(--text-primary);
 }
 
 .mode-tabs {

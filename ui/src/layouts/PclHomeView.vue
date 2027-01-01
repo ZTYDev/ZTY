@@ -77,11 +77,11 @@
         <div class="pcl-account-list">
           <button
             v-for="item in pickerAccounts"
-            :key="item.uuid"
+            :key="item.id"
             type="button"
             class="pcl-account-item"
-            :class="{ active: item.uuid === account?.uuid }"
-            @click="switchAccount(item.uuid)"
+            :class="{ active: item.id === account?.id }"
+            @click="switchAccount(item.id ?? item.uuid)"
           >
             <span class="pcl-account-avatar">
               <img v-if="item.avatarUrl" :src="item.avatarUrl" alt="" />
@@ -91,7 +91,7 @@
               <strong>{{ item.username }}</strong>
               <small>{{ accountTypeLabel(item.account_type) }}</small>
             </span>
-            <i v-if="item.uuid === account?.uuid" class="pi pi-check"></i>
+            <i v-if="item.id === account?.id" class="pi pi-check"></i>
           </button>
           <p v-if="!pickerAccounts.length" class="pcl-account-empty">
             {{ accountType === 'offline' ? '还没有离线账号' : `还没有${activeTypeLabel}账号` }}
@@ -468,9 +468,9 @@ function pickAccountType(type: string) {
   accountPickerOpen.value = true
 }
 
-function switchAccount(uuid: string) {
-  accountStore.setActiveAccount(uuid)
-  accountStore.selectAccount(uuid)
+function switchAccount(key: string) {
+  accountStore.setActiveAccount(key)
+  accountStore.selectAccount(key)
   accountPickerOpen.value = false
   preferredType.value = null
   showToast('已切换账号')

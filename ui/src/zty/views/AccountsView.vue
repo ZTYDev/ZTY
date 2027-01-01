@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="page-container">
     <div class="page-header">
       <div>
@@ -48,7 +48,7 @@
         v-for="account in accountStore.accounts"
         :key="account.uuid"
         class="account-card"
-        :class="{ active: accountStore.activeAccount?.uuid === account.uuid }"
+        :class="{ active: accountStore.activeAccount?.uuid === account.uuid, 'needs-relogin': account.needs_relogin }"
       >
         <!-- 右上角账号类型角标 -->
         <span class="account-type-badge" :class="getAccountBadgeClass(account.account_type)">
@@ -73,9 +73,10 @@
             <i class="pi pi-server"></i> {{ account.server_name }}
           </p>
           <span v-if="accountStore.activeAccount?.uuid === account.uuid" class="active-badge">当前使用</span>
+          <span v-if="account.needs_relogin" class="relogin-badge" title="本地令牌已丢失, 需要重新登录一次">需重新登录</span>
         </div>
         <div class="account-actions">
-          <button class="action-btn" title="设为当前" @click="setActive(account)" v-if="accountStore.activeAccount?.uuid !== account.uuid">
+          <button class="action-btn" title="设为当前" @click="setActive(account)" v-if="accountStore.activeAccount?.uuid !== account.uuid && !account.needs_relogin">
             <i class="pi pi-check"></i>
           </button>
           <button class="action-btn" title="刷新令牌" @click="refreshAccount(account)" v-if="account.account_type === 'microsoft' || account.account_type === 'yggdrasil'">
@@ -1432,7 +1433,7 @@ function adjustColor(color: string, amount: number): string {
 
 async function setActive(account: any) {
   try {
-    await accountStore.setActiveAccount(account.uuid)
+    await accountStore.setActiveAccount(account.id ?? account.uuid)
   } catch (e) {
     console.error('设置账号失败:', e)
     alert('设置账号失败: ' + (e as Error).message)
@@ -1461,7 +1462,7 @@ function confirmDelete(account: any) {
 async function deleteAccount() {
   if (!accountToDelete.value) return
   try {
-    await accountStore.deleteAccount(accountToDelete.value.uuid)
+    await accountStore.deleteAccount(accountToDelete.value.id ?? accountToDelete.value.uuid)
     showDeleteConfirm.value = false
     accountToDelete.value = null
   } catch (e) {
@@ -3393,6 +3394,21 @@ onUnmounted(() => {
   color: color-mix(in srgb, var(--primary) 80%, var(--text-primary));
   font-size: 11px;
   font-weight: 500;
+}
+.relogin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  color: color-mix(in srgb, #b45309 75%, var(--text-primary));
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.account-card.needs-relogin {
+  opacity: 0.72;
 }
 
 .account-actions {

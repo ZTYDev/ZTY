@@ -25,13 +25,13 @@ export interface UiLayoutOption {
 
 export const UI_LAYOUT_OPTIONS: UiLayoutOption[] = [
   { value: 'zty', label: 'ZTY 布局', detail: '顶部横向导航，内容区整宽，沿用启动器原本的结构。' },
-  { value: 'axolotl', label: '美西螈布局', detail: '左侧竖向导航、右侧账号边栏，当前默认界面。' },
+  { value: 'axolotl', label: '美西螈布局', detail: '左侧竖向导航、右侧账号边栏。' },
   { value: 'pcl', label: 'PCL 布局', detail: '左侧分类栏与蓝色标题栏，紧凑的信息密度。' }
 ]
 
 /** 布局标识的集合, 便于后端校验失败时快速判断 */
 const STORAGE_KEY = 'zty-ui-layout'
-const DEFAULT_LAYOUT: UiLayoutMode = 'axolotl'
+const DEFAULT_LAYOUT: UiLayoutMode = 'zty'
 
 /** 是否已经和后端同步过一次（避免每次路由跳转都去 invoke） */
 let backendSynced = false

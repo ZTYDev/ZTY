@@ -688,13 +688,13 @@ impl UiConfig {
     /// 允许的登录有效期天数（0 = 永不过期）
     pub const ACCOUNT_SESSION_DAYS_ALLOWED: [u32; 5] = [0, 7, 14, 30, 90];
 
-    /// 默认界面布局
+    /// 默认界面布局（ZTY 布局是启动器原本的结构，作为主布局）
     pub fn default_layout() -> String {
-        "axolotl".to_string()
+        "zty".to_string()
     }
 
     /// 允许的界面布局标识（顺序与前端 UI_LAYOUT_OPTIONS 保持一致）
-    pub const LAYOUTS_ALLOWED: [&'static str; 3] = ["axolotl", "zty", "pcl"];
+    pub const LAYOUTS_ALLOWED: [&'static str; 3] = ["zty", "axolotl", "pcl"];
 
     /// 老版本配置文件里可能残留前端旧命名, 这里做一次归一
     ///

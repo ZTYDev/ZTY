@@ -12,6 +12,44 @@ pub struct DatabaseAppState {
     pub database: Arc<Mutex<Option<DatabaseManager>>>,
 }
 
+/// 一次性清理: 旧版曾把微软/摩江账号写进 SQLite accounts 表, 这些行没有令牌,
+/// 有的还带 is_selected=true, 正是"账号页显示 A、启动用 B"的原料。
+/// 先备份整库再删, 只在确实有残留行时才动手。
+fn purge_legacy_official_accounts(manager: &DatabaseManager, base_path: &str) {
+    let count = match manager.count_legacy_official_accounts() {
+        Ok(n) => n,
+        Err(e) => {
+            tracing::warn!("[Migrate] 统计旧版微软账号行失败: {}", e);
+            return;
+        }
+    };
+    if count == 0 {
+        return;
+    }
+
+    let backup_path = PathBuf::from(base_path).join(format!(
+        "zty_launcher.db.bak-{}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    if let Err(e) = manager.backup(&backup_path) {
+        tracing::warn!(
+            "[Migrate] 清理前备份数据库失败, 保留 {} 条旧微软账号行: {}",
+            count,
+            e
+        );
+        return;
+    }
+
+    match manager.purge_legacy_official_accounts() {
+        Ok(deleted) => tracing::info!(
+            "[Migrate] 已清理 {} 条旧版微软/摩江账号行, 备份: {:?}",
+            deleted,
+            backup_path
+        ),
+        Err(e) => tracing::warn!("[Migrate] 清理旧版微软账号行失败: {}", e),
+    }
+}
+
 /// DB-16 修复: init_database 幂等性检查, 路径一致时跳过重复初始化,
 /// 路径不同时显式关闭旧连接, 避免数据库连接泄漏.
 #[command]
@@ -40,6 +78,7 @@ pub async fn init_database(
 
         let mut manager = DatabaseManager::new(PathBuf::from(&base_path));
         manager.initialize().map_err(|e| e.to_string())?;
+        purge_legacy_official_accounts(&manager, &base_path);
         *db = Some(manager);
         Ok(())
     })

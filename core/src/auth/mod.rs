@@ -1,3 +1,4 @@
+pub mod legacy_migration;
 pub mod littleskin;
 pub mod msa_browser;
 pub mod msa_device;

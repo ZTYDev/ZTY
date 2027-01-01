@@ -325,6 +325,7 @@ export function useLauncherRuntime(router: Router) {
       console.debug('注册 MCP 桥接监听失败:', e)
     }
 
+
     // 按保存的配置自动启动 MCP 服务器 (默认关闭)
     void autoStartMcpServer()
   })

@@ -1470,7 +1470,7 @@
 import { ref, computed, onMounted, onUnmounted, watch, reactive } from 'vue'
 import { askConfirm } from '@/composables/useConfirm'
 import { MOD_EXPAND_NAME, startSharedTransition } from '@/utils/expandMotion'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { listen } from '@tauri-apps/api/event'
 import { useModStore } from '@/stores/mod'
 import type { Mod } from '@/stores/mod'
@@ -1496,6 +1496,7 @@ import type {
 import { describeModpackProgress } from '@/utils/modpackImport'
 
 const router = useRouter()
+const route = useRoute()
 const modStore = useModStore()
 const versionStore = useVersionStore()
 const downloadCenter = useDownloadCenterStore()
@@ -1813,6 +1814,12 @@ function defaultInstanceId(): string {
   return version && version.isolated === true ? (version.id || 'global') : 'global'
 }
 
+/** 路由携带的实例: 从版本卡片「模组」进来时锁定目标实例, 不跟历史选择走 */
+const requestedInstanceId = computed(() => {
+  const raw = route.query.instance
+  return typeof raw === 'string' && raw.length > 0 ? raw : null
+})
+
 // 版本列表变化: 初始化默认实例 / 所选版本被删除时回退到全局
 watch(
   () => versionStore.versions,
@@ -1822,10 +1829,20 @@ watch(
       const stored = loadStoredInstance()
       const storedValid = !!stored &&
         (stored === 'global' || versionStore.versions.some(v => v.id === stored))
+      const requested = requestedInstanceId.value
+      const requestedValid = !!requested &&
+        (requested === 'global' || versionStore.versions.some(v => v.id === requested))
       // 优先跟随当前选中/启动的版本: 隔离版本直接进入它自己的实例,
       // 避免从版本页启动 NeoForge 后模组页仍停留在全局目录.
       const selected = versionStore.selectedVersion
-      if (selected && selected.isolated && selected.id) {
+      if (requestedValid) {
+        activeInstanceId.value = requested as string
+        try {
+          localStorage.setItem(INSTANCE_STORAGE_KEY, requested as string)
+        } catch {
+          void 0
+        }
+      } else if (selected && selected.isolated && selected.id) {
         activeInstanceId.value = selected.id
       } else {
         activeInstanceId.value = storedValid ? (stored as string) : defaultInstanceId()

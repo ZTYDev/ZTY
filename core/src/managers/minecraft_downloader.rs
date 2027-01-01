@@ -12,7 +12,11 @@ use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use tracing::{debug, error, info, warn};
 
-use crate::managers::version_download::downloader::DownloadControl;
+use crate::managers::version_download::downloader::{
+    global_connection_pool, global_source_cooldowns, is_source_pressure_error, max_connections_for_size,
+    parse_probe_response, plan_candidates, CandidateHealth, CandidateHealthAction, CandidateHealthConfig,
+    DownloadCandidate, DownloadControl, DownloadEngineOptions, DEFAULT_COOLDOWN_SECS,
+};
 
 // ============================================================================
 // 多镜像源配置
@@ -413,6 +417,9 @@ impl MinecraftDownloader {
     pub async fn get_version_manifest(&self) -> Result<VersionManifest, String> {
         info!("获取Minecraft版本清单...");
 
+        // 每次用户发起下载都从干净的冷却表开始, 避免上一轮失败留下的冷却把这一轮的首选源挡掉
+        global_source_cooldowns().clear();
+
         // 本地清单缓存: 网络不可达时仍能启动已下载的版本, 避免启动卡在 0% 后失败
         let cache_path = self.mc_dir().join("version_manifest_v2.json");
         let cached_text = fs::read_to_string(&cache_path).ok();
@@ -552,6 +559,18 @@ impl MinecraftDownloader {
             if i > 0 {
                 info!("版本 JSON 尝试备用源 ({}/{}: {}", i + 1, candidate_urls.len(), url);
             }
+
+            if let Some(snapshot) = global_source_cooldowns().remaining_for_url(url) {
+                debug!(
+                    "版本 JSON 跳过冷却中的源 {} (剩余 {}s, {})",
+                    url,
+                    snapshot.remaining.as_secs(),
+                    snapshot.reason
+                );
+                last_error = format!("源 {} 处于冷却中 ({})", url, snapshot.reason);
+                continue;
+            }
+
             match self.http_client.get(url).send().await {
                 Ok(response) if response.status().is_success() => {
                     match response.text().await {
@@ -576,10 +595,12 @@ impl MinecraftDownloader {
                 Ok(response) => {
                     last_error = format!("下载版本JSON失败: HTTP {}", response.status());
                     warn!("版本 JSON 从 {} 下载失败: HTTP {}", url, response.status());
+                    Self::cooldown_if_pressured(url, &last_error);
                 }
                 Err(e) => {
                     last_error = format!("请求版本JSON失败 (URL: {}): {}", url, e);
                     warn!("版本 JSON 从 {} 请求失败: {}", url, e);
+                    Self::cooldown_if_pressured(url, &last_error);
                 }
             }
         }
@@ -611,6 +632,21 @@ impl MinecraftDownloader {
 
         info!("版本JSON保存到: {:?}", json_path);
         Ok(parsed)
+    }
+
+    fn cooldown_if_pressured(url: &str, error: &str) {
+        // 源卡死 / 过慢不属于 HTTP 压力错误, 但同样不该再被优先命中, 一并进冷却
+        let stalled = error.starts_with("源不稳定:");
+        if !stalled && !is_source_pressure_error(error) {
+            return;
+        }
+        let reason: String = error.chars().take(80).collect();
+        global_source_cooldowns().mark_url(
+            url,
+            reason,
+            std::time::Duration::from_secs(DEFAULT_COOLDOWN_SECS),
+        );
+        debug!("源 {} 进入冷却 {}s", url, DEFAULT_COOLDOWN_SECS);
     }
 
     pub async fn download_libraries(
@@ -680,17 +716,24 @@ impl MinecraftDownloader {
             .collect();
 
         // 添加原生 classifier 库（如 natives-windows）
+        // 模板里的 ${arch} 必须按当前架构替换, 否则 1.7.10 这类 natives-windows-${arch}
+        // 的库永远不会被下载, 而完整性校验用的是替换后的名字, 导致校验永远失败。
+        let native_arch_suffix = if current_arch_name() == "x86" { "32" } else { "64" };
         for lib in version_json.libraries.iter() {
             if !should_include_library(lib) {
                 continue;
             }
             if let Some(natives) = &lib.natives {
-                if let Some(classifier_name) = natives.get(os) {
+                if let Some(classifier_template) = natives.get(os) {
+                    let substituted = classifier_template.replace("${arch}", native_arch_suffix);
                     if let Some(downloads) = &lib.downloads {
                         if let Some(classifiers) = &downloads.classifiers {
-                            if let Some(native_artifact) = classifiers.get(classifier_name) {
+                            let native_artifact = classifiers
+                                .get(&substituted)
+                                .or_else(|| classifiers.get(classifier_template));
+                            if let Some(native_artifact) = native_artifact {
                                 all_libs.push(LibraryInfo {
-                                    name: format!("{}:{}", lib.name, classifier_name),
+                                    name: format!("{}:{}", lib.name, substituted),
                                     path: native_artifact.path.clone(),
                                     url: native_artifact.url.clone(),
                                     sha1: native_artifact.sha1.clone(),
@@ -761,7 +804,9 @@ impl MinecraftDownloader {
         let total_arc = total;
         let skipped_arc = skipped;
 
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(
+            DownloadEngineOptions::default().max_active_files,
+        ));
         let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
 
         for (_orig_index, lib) in need_download {
@@ -821,12 +866,35 @@ impl MinecraftDownloader {
                             candidates.push(direct);
                         }
                     }
+                    // 按冷却表重排: 冷却中的源后移, 其余保持配置顺序
+                    let candidates: Vec<String> = plan_candidates(
+                        candidates
+                            .into_iter()
+                            .map(|url| DownloadCandidate { url, priority: 0 })
+                            .collect(),
+                        global_source_cooldowns(),
+                        &DownloadEngineOptions::default(),
+                    )
+                    .into_iter()
+                    .map(|candidate| candidate.url)
+                    .collect();
                     for lib_url in &candidates {
                         // Bug L-08 修复: 每个源尝试前检查取消
                         if let Some(ref cf) = cancel_for_task {
                             if cf.load(std::sync::atomic::Ordering::SeqCst) {
                                 return;
                             }
+                        }
+
+                        if let Some(snapshot) = global_source_cooldowns().remaining_for_url(lib_url) {
+                            debug!(
+                                "库 {} 跳过冷却中的源 {} (剩余 {}s, {})",
+                                lib.name,
+                                lib_url,
+                                snapshot.remaining.as_secs(),
+                                snapshot.reason
+                            );
+                            continue;
                         }
 
                         match Self::download_file_impl(&client, lib_url, &target_path, lib.size, cancel_for_task.clone(), None, control_for_task.as_deref()).await {
@@ -854,6 +922,7 @@ impl MinecraftDownloader {
                                 }
                             }
                             Err(e) => {
+                                Self::cooldown_if_pressured(lib_url, &format!("库下载失败: {}", e));
                                 if e.contains("567") && lib_url.contains("bmclapi") {
                                     debug!("库 {} 从 {} 下载失败 (BMCLAPI限流): {}", lib.name, lib_url, e);
                                 } else {
@@ -1200,7 +1269,9 @@ impl MinecraftDownloader {
         let total_arc = total;
         let skipped_arc = skipped;
 
-        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(
+            DownloadEngineOptions::default().max_active_files,
+        ));
         let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
 
         let sources = self.sources.clone();
@@ -1251,20 +1322,48 @@ impl MinecraftDownloader {
                         // 退避: 0.5s, 1s (缩短等待, 避免 BMCLAPI 限流时数千文件累积导致数小时卡死)
                         tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << (retry - 1)))).await;
                     }
-                    for base in &sources.resource_base_urls {
+                    let asset_candidates: Vec<String> = sources
+                        .resource_base_urls
+                        .iter()
+                        .map(|base| {
+                            if !base.is_empty() {
+                                format!("{}/{}/{}", base.trim_end_matches('/'), sub_dir, hash)
+                            } else {
+                                format!("https://resources.download.minecraft.net/{}/{}", sub_dir, hash)
+                            }
+                        })
+                        .collect();
+                    let asset_candidates: Vec<String> = plan_candidates(
+                        asset_candidates
+                            .into_iter()
+                            .map(|url| DownloadCandidate { url, priority: 0 })
+                            .collect(),
+                        global_source_cooldowns(),
+                        &DownloadEngineOptions::default(),
+                    )
+                    .into_iter()
+                    .map(|candidate| candidate.url)
+                    .collect();
+                    for url in &asset_candidates {
                         // Bug L-08 修复: 每个源尝试前检查取消
                         if let Some(ref cf) = cancel_for_task {
                             if cf.load(std::sync::atomic::Ordering::SeqCst) {
                                 return;
                             }
                         }
-                        let url = if !base.is_empty() {
-                            format!("{}/{}/{}", base.trim_end_matches('/'), sub_dir, hash)
-                        } else {
-                            format!("https://resources.download.minecraft.net/{}/{}", sub_dir, hash)
-                        };
 
-                        match Self::download_file_impl(&client, &url, &target_path, Some(size), cancel_for_task.clone(), None, control_for_task.as_deref()).await {
+                        if let Some(snapshot) = global_source_cooldowns().remaining_for_url(url) {
+                            debug!(
+                                "资源 {} 跳过冷却中的源 {} (剩余 {}s, {})",
+                                hash,
+                                url,
+                                snapshot.remaining.as_secs(),
+                                snapshot.reason
+                            );
+                            continue;
+                        }
+
+                        match Self::download_file_impl(&client, url, &target_path, Some(size), cancel_for_task.clone(), None, control_for_task.as_deref()).await {
                             Ok(_) => {
                                 let sha_ok = tokio::task::spawn_blocking({
                                     let tp = target_path.clone();
@@ -1298,10 +1397,11 @@ impl MinecraftDownloader {
                                 }
                             }
                             Err(e) => {
-                                if e.contains("567") && base.contains("bmclapi") {
-                                    debug!("资源 {} 从 {} 下载失败 (BMCLAPI限流): {}", hash, base, e);
+                                Self::cooldown_if_pressured(url, &format!("资源下载失败: {}", e));
+                                if e.contains("567") && url.contains("bmclapi") {
+                                    debug!("资源 {} 从 {} 下载失败 (BMCLAPI限流): {}", hash, url, e);
                                 } else {
-                                    warn!("资源 {} 从 {} 下载失败: {}", hash, base, e);
+                                    warn!("资源 {} 从 {} 下载失败: {}", hash, url, e);
                                 }
                             }
                         }
@@ -1507,6 +1607,7 @@ impl MinecraftDownloader {
                     }
                 }
                 Err(e) => {
+                    Self::cooldown_if_pressured(&current_url, &format!("客户端JAR下载失败: {}", e));
                     warn!("JAR 下载失败 ({}/{}): {}", attempt + 1, MAX_RETRIES, e);
                     last_error = e;
                     // 删除不完整文件
@@ -1790,15 +1891,13 @@ impl MinecraftDownloader {
                     return Ok(());
                 }
                 Err(e) => {
-                    last_error = format!("{} ({})", e, url);
+                    Self::cooldown_if_pressured(url, &e);
+                    last_error = e;
                 }
             }
         }
 
-        Err(format!(
-            "下载失败: {} ({:?})",
-            last_error, target_path
-        ))
+        Err(last_error)
     }
 
     /// Bug D-05 修复: 带进度回调的文件下载.
@@ -1871,9 +1970,49 @@ impl MinecraftDownloader {
             c.wait_while_paused().await?;
         }
 
+        // 大文件优先走分片: Range 探测通过就多连接分段, 任何一步失败都退回单连接流式
+        if let Some(expected) = expected_size {
+            let total = expected.max(0) as u64;
+            if total >= DownloadEngineOptions::default().min_split_size {
+                match Self::download_file_segmented(
+                    client,
+                    url,
+                    target_path,
+                    total,
+                    cancel_flag.clone(),
+                    control,
+                    progress_callback,
+                )
+                .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        if is_cancelled() {
+                            return Err("下载已取消".to_string());
+                        }
+                        debug!("[downloader] 分片下载回退到单连接 ({}): {}", url, e);
+                    }
+                }
+            }
+        }
+
+        // 全局连接池: 单连接流式下载也要先拿许可, 并发总量由池兜底
+        let _conn_permit = Self::acquire_global_permit(cancel_flag.clone(), control).await?;
+
         let mut downloaded_bytes: u64 = 0;
         // Bug D-05 修复: 获取总大小用于进度回调 (优先使用 expected_size, 其次用 content_length)
         let mut total_size: u64 = expected_size.map(|s| s.max(0) as u64).unwrap_or(0);
+
+        // 源健康判定: 读超时不再是唯一兜底, 无进度 / 持续低速都按「源不稳定」换源
+        let engine_options = DownloadEngineOptions::default();
+        let health_config = CandidateHealthConfig {
+            no_progress_timeout: engine_options.candidate_no_progress_timeout,
+            low_speed_limit: engine_options.candidate_low_speed_limit,
+            low_speed_window: engine_options.candidate_low_speed_window,
+        };
+        let mut health = CandidateHealth::new(std::time::Instant::now());
+        let mut health_tick = std::time::Instant::now();
+        let mut delta_since_tick: u64 = 0;
 
         loop {
             let mut request = client.get(url);
@@ -1932,7 +2071,30 @@ impl MinecraftDownloader {
             let mut stream = response.bytes_stream();
             let mut paused_here = false;
 
-            while let Some(chunk) = stream.next().await {
+            'chunks: while let Some(chunk) = match tokio::time::timeout(
+                health_config.no_progress_timeout,
+                stream.next(),
+            )
+            .await
+            {
+                Ok(item) => item,
+                Err(_) => {
+                    if is_cancelled() {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return Err("下载已取消".to_string());
+                    }
+                    if control.map(|c| c.is_paused()).unwrap_or(false) {
+                        paused_here = true;
+                        break 'chunks;
+                    }
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    return Err(format!(
+                        "源不稳定: candidate stalled, no progress for {}s ({})",
+                        health_config.no_progress_timeout.as_secs(),
+                        url
+                    ));
+                }
+            } {
                 // Bug D-07 修复: 每个 chunk 写入后检查取消
                 if is_cancelled() {
                     let _ = tokio::fs::remove_file(&part_path).await;
@@ -1948,6 +2110,7 @@ impl MinecraftDownloader {
                 let chunk = chunk.map_err(|e| format!("读取流数据失败: {}", e))?;
 
                 // 全局限速: 所有下载任务共用同一额度
+                let throttle_started = std::time::Instant::now();
                 if let Err(e) = crate::managers::version_download::downloader::global_throttle()
                     .wait_for_async(chunk.len(), cancel_flag.as_deref())
                     .await
@@ -1959,6 +2122,12 @@ impl MinecraftDownloader {
                         format!("限速等待失败: {}", e)
                     });
                 }
+                // 限速排队不是源的问题, 不能计入卡死判定
+                if throttle_started.elapsed() > std::time::Duration::from_millis(200) {
+                    health.reset_waiting_time();
+                    health_tick = std::time::Instant::now();
+                    delta_since_tick = 0;
+                }
 
                 file.write_all(&chunk)
                     .await
@@ -1968,6 +2137,27 @@ impl MinecraftDownloader {
                 downloaded_bytes = downloaded_bytes.saturating_add(chunk.len() as u64);
                 if let Some(cb) = progress_callback {
                     cb(downloaded_bytes, total_size);
+                }
+
+                delta_since_tick += chunk.len() as u64;
+                let window = health_tick.elapsed();
+                if window >= std::time::Duration::from_millis(250) {
+                    let speed = (delta_since_tick as f64 / window.as_secs_f64().max(0.001)) as u64;
+                    if let Some(action) =
+                        health.observe(&health_config, delta_since_tick, speed, false, true)
+                    {
+                        let reason = match action {
+                            CandidateHealthAction::SwitchCandidate { reason } => reason,
+                            CandidateHealthAction::FailCandidate { reason } => reason,
+                        };
+                        debug!("源 {} 换源: {}", url, reason);
+                        let _ = file.flush().await;
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return Err(format!("源不稳定: {} ({})", reason, url));
+                    }
+                    health_tick = std::time::Instant::now();
+                    delta_since_tick = 0;
                 }
             }
 
@@ -1982,6 +2172,9 @@ impl MinecraftDownloader {
                         return Err(e);
                     }
                 }
+                health.reset_waiting_time();
+                health_tick = std::time::Instant::now();
+                delta_since_tick = 0;
                 continue;
             }
 
@@ -2019,6 +2212,259 @@ impl MinecraftDownloader {
                 .map_err(|e| format!("重命名临时文件失败 ({:?} -> {:?}): {}", part_path_clone, target_path_clone, e))
         }).await.map_err(|e| format!("重命名任务失败: {}", e))??;
 
+        Ok(())
+    }
+
+    /// 从全局连接池取一个许可 (上限 64)。池是阻塞式的, 因此放到阻塞线程里等。
+    async fn acquire_global_permit(
+        cancel_flag: Option<Arc<AtomicBool>>,
+        control: Option<&DownloadControl>,
+    ) -> Result<crate::managers::version_download::downloader::ConnectionPermit, String> {
+        if control.map(|c| c.is_cancelled()).unwrap_or(false) {
+            return Err("下载已取消".to_string());
+        }
+        let pool = global_connection_pool();
+        let flag = cancel_flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        match tokio::task::spawn_blocking(move || pool.acquire(&flag)).await {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(e)) => Err(if e == "cancelled" {
+                "下载已取消".to_string()
+            } else {
+                e
+            }),
+            Err(e) => Err(format!("申请下载连接许可失败: {}", e)),
+        }
+    }
+
+    /// 均分 [0, total) 为 conns 段闭区间; 最后一段一定吃到 total-1, 总长度精确且无重叠。
+    /// 段数不会超过文件字节数, 每段至少 1 字节。
+    fn split_ranges(total: u64, conns: usize) -> Vec<(u64, u64)> {
+        if total == 0 {
+            return Vec::new();
+        }
+        let conns = conns.max(1).min(total as usize) as u64;
+        let chunk = (total / conns).max(1);
+        let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(conns as usize);
+        let mut start = 0u64;
+        for index in 0..conns {
+            let end = if index + 1 == conns {
+                total - 1
+            } else {
+                (start + chunk - 1).min(total - 1)
+            };
+            ranges.push((start, end));
+            start = end + 1;
+        }
+        ranges
+    }
+
+    fn segment_part_path(target_path: &PathBuf, index: usize) -> PathBuf {
+        let mut s = target_path.as_os_str().to_os_string();
+        s.push(format!(".seg{}", index));
+        PathBuf::from(s)
+    }
+
+    /// 单文件多连接分段下载: 每个分片独立写成临时文件, 全部成功后再按顺序合并。
+    ///
+    /// 只要任何一步不符合预期 (服务器不认 Range、远端大小不符、分片长度不符、用户暂停),
+    /// 都会清掉临时文件并返回 Err, 由调用方退回单连接流式下载。
+    async fn download_file_segmented(
+        client: &Client,
+        url: &str,
+        target_path: &PathBuf,
+        total: u64,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        control: Option<&DownloadControl>,
+        progress_callback: Option<&(dyn Fn(u64, u64) + Send + Sync)>,
+    ) -> Result<(), String> {
+        let options = DownloadEngineOptions::default();
+
+        // 1. Range 探测: 只要 1 个字节, 确认服务器接受分段请求
+        let probe_response = client
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .await
+            .map_err(|e| format!("Range 探测失败: {}", e))?;
+        let probe = parse_probe_response(url, probe_response)?;
+        if !probe.accepts_range {
+            return Err("服务器不接受 Range".to_string());
+        }
+        let remote_total = probe.total.unwrap_or(0);
+        if remote_total != total {
+            return Err(format!("远端大小 {} 与期望 {} 不一致", remote_total, total));
+        }
+
+        let conns = max_connections_for_size(
+            total,
+            options.min_split_size,
+            if url.contains("bmclapi") {
+                8
+            } else {
+                options.max_connections_per_file.max(1)
+            },
+        );
+        if conns < 2 {
+            return Err("文件不值得分片".to_string());
+        }
+
+        // 2. 均分区间 (最后一片吃到文件尾, 保证总长度精确)
+        let ranges = Self::split_ranges(total, conns);
+
+        // 3. 并发下载各分片: join_all 在同一个任务内并发, 不必要求 'static
+        let agg = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut tasks = Vec::with_capacity(ranges.len());
+        for (index, (from, to)) in ranges.iter().copied().enumerate() {
+            let part = Self::segment_part_path(target_path, index);
+            let cancel_for_segment = cancel_flag.clone();
+            let agg_ref = agg.clone();
+            tasks.push(async move {
+                Self::download_segment(
+                    client,
+                    url,
+                    from,
+                    to,
+                    &part,
+                    cancel_for_segment,
+                    control,
+                    progress_callback,
+                    &agg_ref,
+                    total,
+                )
+                .await
+            });
+        }
+        let results = futures::future::join_all(tasks).await;
+
+        let mut first_error: Option<String> = None;
+        for result in results {
+            if let Err(e) = result {
+                if first_error.is_none() {
+                    first_error = Some(e);
+                }
+            }
+        }
+        if let Some(e) = first_error {
+            for index in 0..ranges.len() {
+                let _ = tokio::fs::remove_file(Self::segment_part_path(target_path, index)).await;
+            }
+            return Err(e);
+        }
+
+        // 4. 按顺序合并到 .part, 再改名 (复用单连接路径的命名约定)
+        let mut part_path = target_path.as_os_str().to_os_string();
+        part_path.push(".part");
+        let part_path = PathBuf::from(part_path);
+        let merged = async {
+            let mut out = tokio::fs::File::create(&part_path)
+                .await
+                .map_err(|e| format!("创建合并文件失败: {}", e))?;
+            for index in 0..ranges.len() {
+                let piece = Self::segment_part_path(target_path, index);
+                let mut input = tokio::fs::File::open(&piece)
+                    .await
+                    .map_err(|e| format!("打开分片文件失败 ({:?}): {}", piece, e))?;
+                tokio::io::copy(&mut input, &mut out)
+                    .await
+                    .map_err(|e| format!("合并分片失败: {}", e))?;
+                let _ = tokio::fs::remove_file(&piece).await;
+            }
+            out.flush().await.map_err(|e| format!("刷新合并文件失败: {}", e))?;
+            Ok::<(), String>(())
+        }
+        .await;
+
+        if let Err(e) = merged {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(e);
+        }
+
+        tokio::fs::rename(&part_path, target_path)
+            .await
+            .map_err(|e| format!("重命名临时文件失败 ({:?}): {}", part_path, e))?;
+
+        if let Some(cb) = progress_callback {
+            cb(total, total);
+        }
+        Ok(())
+    }
+
+    /// 下载单个分片到独立临时文件, 长度必须精确等于区间长度。
+    #[allow(clippy::too_many_arguments)]
+    async fn download_segment(
+        client: &Client,
+        url: &str,
+        from: u64,
+        to: u64,
+        part_path: &PathBuf,
+        cancel_flag: Option<Arc<AtomicBool>>,
+        control: Option<&DownloadControl>,
+        progress_callback: Option<&(dyn Fn(u64, u64) + Send + Sync)>,
+        agg: &Arc<std::sync::atomic::AtomicU64>,
+        total: u64,
+    ) -> Result<(), String> {
+        let _permit = Self::acquire_global_permit(cancel_flag.clone(), control).await?;
+
+        let response = client
+            .get(url)
+            .header(reqwest::header::RANGE, format!("bytes={}-{}", from, to))
+            .send()
+            .await
+            .map_err(|e| format!("分片请求失败 (bytes {}-{}): {}", from, to, e))?;
+        if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(format!("分片请求未返回 206, 实际 {}", response.status()));
+        }
+
+        let mut file = tokio::fs::File::create(part_path)
+            .await
+            .map_err(|e| format!("创建分片文件失败 ({:?}): {}", part_path, e))?;
+
+        use futures::stream::StreamExt;
+        let mut stream = response.bytes_stream();
+        let expected = to - from + 1;
+        let mut written = 0u64;
+
+        while let Some(chunk) = stream.next().await {
+            let cancelled = control.map(|c| c.is_cancelled()).unwrap_or(false)
+                || cancel_flag
+                    .as_ref()
+                    .map(|f| f.load(std::sync::atomic::Ordering::SeqCst))
+                    .unwrap_or(false);
+            if cancelled {
+                let _ = tokio::fs::remove_file(part_path).await;
+                return Err("下载已取消".to_string());
+            }
+            if control.map(|c| c.is_paused()).unwrap_or(false) {
+                return Err("用户暂停, 分片下载让回单连接续传".to_string());
+            }
+
+            let chunk = chunk.map_err(|e| format!("读取分片数据失败: {}", e))?;
+            crate::managers::version_download::downloader::global_throttle()
+                .wait_for_async(chunk.len(), cancel_flag.as_deref())
+                .await
+                .map_err(|e| format!("限速等待失败: {}", e))?;
+
+            file.write_all(&chunk)
+                .await
+                .map_err(|e| format!("写入分片失败: {}", e))?;
+            written += chunk.len() as u64;
+            let now = agg.fetch_add(chunk.len() as u64, std::sync::atomic::Ordering::Relaxed)
+                + chunk.len() as u64;
+            if let Some(cb) = progress_callback {
+                cb(now.min(total), total);
+            }
+        }
+
+        let _ = file.flush().await;
+        drop(file);
+
+        if written != expected {
+            let _ = tokio::fs::remove_file(part_path).await;
+            return Err(format!(
+                "分片长度不符 (bytes {}-{}): 期望 {}, 实际 {}",
+                from, to, expected, written
+            ));
+        }
         Ok(())
     }
 
@@ -2266,4 +2712,522 @@ fn is_valid_sha256(hash: &str) -> bool {
         return false;
     }
     hash.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod segment_tests {
+    use super::MinecraftDownloader;
+
+    #[test]
+    fn split_ranges_covers_whole_file_without_overlap() {
+        let total = 25 * 1024 * 1024u64;
+        let ranges = MinecraftDownloader::split_ranges(total, 8);
+        assert_eq!(ranges.len(), 8);
+        assert_eq!(ranges[0].0, 0);
+        assert_eq!(ranges[7].1, total - 1);
+        let mut covered = 0u64;
+        for (from, to) in &ranges {
+            assert!(to >= from, "区间反向: {}-{}", from, to);
+            covered += to - from + 1;
+        }
+        assert_eq!(covered, total, "总长度必须精确等于文件大小");
+    }
+
+    #[test]
+    fn split_ranges_reports_even_last_segment() {
+        let ranges = MinecraftDownloader::split_ranges(10, 3);
+        assert_eq!(ranges, vec![(0, 2), (3, 5), (6, 9)]);
+    }
+
+    #[test]
+    fn split_ranges_handles_single_connection() {
+        let ranges = MinecraftDownloader::split_ranges(100, 1);
+        assert_eq!(ranges, vec![(0, 99)]);
+    }
+
+    #[test]
+    fn split_ranges_never_goes_negative_on_tiny_total() {
+        let ranges = MinecraftDownloader::split_ranges(3, 8);
+        assert_eq!(ranges, vec![(0, 0), (1, 1), (2, 2)]);
+        assert!(MinecraftDownloader::split_ranges(0, 8).is_empty());
+    }
+}
+#[cfg(test)]
+mod segmented_download_tests {
+    use super::MinecraftDownloader;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    const TOTAL: usize = 16 * 1024 * 1024;
+
+    fn payload_byte(index: usize) -> u8 {
+        ((index * 31 + 7) % 251) as u8
+    }
+
+    fn parse_range(raw: &str) -> Option<(usize, usize)> {
+        let (a, b) = raw.split_once('-')?;
+        let from: usize = a.trim().parse().ok()?;
+        let to: usize = b.trim().parse().ok()?;
+        if to < from {
+            return None;
+        }
+        Some((from, to))
+    }
+
+    fn spawn_range_server(payload: Arc<Vec<u8>>, stop: Arc<AtomicBool>) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_server = hits.clone();
+
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let payload = payload.clone();
+                        hits_for_server.fetch_add(1, Ordering::Relaxed);
+                        std::thread::spawn(move || {
+                            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                            let mut buf = [0u8; 4096];
+                            let mut head: Vec<u8> = Vec::new();
+                            loop {
+                                match socket.read(&mut buf) {
+                                    Ok(0) => break,
+                                    Ok(n) => head.extend_from_slice(&buf[..n]),
+                                    Err(_) => return,
+                                }
+                                if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                                if head.len() > 16384 {
+                                    return;
+                                }
+                            }
+
+                            let text = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                            let asked = text.lines().find_map(|line| {
+                                line.strip_prefix("range: bytes=").map(|v| v.trim().to_string())
+                            });
+                            let total = payload.len();
+
+                            match asked.as_deref().and_then(parse_range) {
+                                Some((from, to)) => {
+                                    let end = to.min(total.saturating_sub(1));
+                                    if from >= total {
+                                        let _ = socket.write_all(
+                                            b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                        );
+                                        return;
+                                    }
+                                    let slice = &payload[from..=end];
+                                    let header = format!(
+                                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                        slice.len(),
+                                        from,
+                                        end,
+                                        total
+                                    );
+                                    let _ = socket.write_all(header.as_bytes());
+                                    let _ = socket.write_all(slice);
+                                }
+                                None => {
+                                    let header = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                        total
+                                    );
+                                    let _ = socket.write_all(header.as_bytes());
+                                    let _ = socket.write_all(&payload[..]);
+                                }
+                            }
+                        });
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        (format!("http://127.0.0.1:{}/client.jar", port), hits)
+    }
+
+    #[test]
+    fn segmented_download_reassembles_exact_bytes() {
+        let payload: Arc<Vec<u8>> = Arc::new((0..TOTAL).map(payload_byte).collect());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (url, hits) = spawn_range_server(payload.clone(), stop.clone());
+
+        let dir = std::env::temp_dir().join(format!("zty-seg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("client.jar");
+
+        let runtime = tokio::runtime::Runtime::new().expect("创建 runtime");
+        let result = runtime.block_on(async {
+            let client = reqwest::Client::builder().build().expect("构建客户端");
+            MinecraftDownloader::download_file_impl(
+                &client,
+                &url,
+                &target,
+                Some(TOTAL as i64),
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+        stop.store(true, Ordering::Relaxed);
+        result.expect("分片下载应成功");
+
+        let got = std::fs::read(&target).expect("读取下载结果");
+        assert_eq!(got.len(), TOTAL, "合并后文件长度必须精确");
+        assert_eq!(got, *payload, "合并顺序或字节内容有误");
+        let requests = hits.load(Ordering::Relaxed);
+        eprintln!("分片测试请求次数: {}", requests);
+        assert!(requests >= 9, "应至少有 1 次探测 + 8 个分片请求, 实际 {}", requests);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falls_back_to_single_stream_without_range_support() {
+        let payload: Arc<Vec<u8>> = Arc::new((0..TOTAL).map(payload_byte).collect());
+        let stop = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let payload_for_server = payload.clone();
+        let stop_for_server = stop.clone();
+        std::thread::spawn(move || {
+            while !stop_for_server.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let payload = payload_for_server.clone();
+                        std::thread::spawn(move || {
+                            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                            let mut buf = [0u8; 4096];
+                            let mut head: Vec<u8> = Vec::new();
+                            loop {
+                                match socket.read(&mut buf) {
+                                    Ok(0) => break,
+                                    Ok(n) => head.extend_from_slice(&buf[..n]),
+                                    Err(_) => return,
+                                }
+                                if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                payload.len()
+                            );
+                            let _ = socket.write_all(header.as_bytes());
+                            let _ = socket.write_all(&payload[..]);
+                        });
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{}/client.jar", port);
+        let dir = std::env::temp_dir().join(format!("zty-seg-norange-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("client.jar");
+
+        let runtime = tokio::runtime::Runtime::new().expect("创建 runtime");
+        let result = runtime.block_on(async {
+            let client = reqwest::Client::builder().build().expect("构建客户端");
+            MinecraftDownloader::download_file_impl(
+                &client,
+                &url,
+                &target,
+                Some(TOTAL as i64),
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+        stop.store(true, Ordering::Relaxed);
+        result.expect("不支持 Range 时应回退单连接并成功");
+
+        let got = std::fs::read(&target).expect("读取下载结果");
+        assert_eq!(got, *payload, "回退路径内容必须一致");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+#[cfg(test)]
+mod stalled_source_tests {
+    use super::MinecraftDownloader;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn stalled_source_reports_unstable_instead_of_hanging() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop_for_server = stop.clone();
+
+        std::thread::spawn(move || {
+            while !stop_for_server.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        std::thread::spawn(move || {
+                            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+                            let mut buf = [0u8; 1024];
+                            let _ = socket.read(&mut buf);
+                            let _ = socket.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n",
+                            );
+                            std::thread::sleep(std::time::Duration::from_secs(30));
+                        });
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{}/client.jar", port);
+        let dir = std::env::temp_dir().join(format!("zty-stall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("client.jar");
+
+        let started = std::time::Instant::now();
+        let runtime = tokio::runtime::Runtime::new().expect("创建 runtime");
+        let result = runtime.block_on(async {
+            let client = reqwest::Client::builder().build().expect("构建客户端");
+            MinecraftDownloader::download_file_impl(
+                &client,
+                &url,
+                &target,
+                Some(1048576),
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::Relaxed);
+
+        let error = result.expect_err("卡死的源必须报错而不是一直等");
+        eprintln!("卡死测试耗时 {:?}, 错误: {}", elapsed, error);
+        assert!(error.starts_with("源不稳定:"), "错误应以源不稳定开头: {}", error);
+        assert!(
+            elapsed < std::time::Duration::from_secs(20),
+            "应在 10 秒无进度超时附近放弃, 实际 {:?}",
+            elapsed
+        );
+        assert!(!dir.join("client.jar").exists(), "卡死源不应留下成品文件");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod resilience_tests {
+    use super::MinecraftDownloader;
+    use crate::managers::version_download::downloader::{
+        global_source_cooldowns, plan_candidates, reset_global_source_cooldowns, DownloadCandidate,
+        DownloadEngineOptions,
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    fn spawn_slow_server(stop: Arc<AtomicBool>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop_for_server = stop.clone();
+        const TOTAL: usize = 4 * 1024 * 1024;
+        const STEP: usize = 2048;
+
+        std::thread::spawn(move || {
+            while !stop_for_server.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        std::thread::spawn(move || {
+                            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                            let mut buf = [0u8; 1024];
+                            let _ = socket.read(&mut buf);
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                TOTAL
+                            );
+                            if socket.write_all(header.as_bytes()).is_err() {
+                                return;
+                            }
+                            let block = [7u8; STEP];
+                            let mut sent = 0usize;
+                            while sent < TOTAL {
+                                if socket.write_all(&block).is_err() {
+                                    return;
+                                }
+                                sent += STEP;
+                                std::thread::sleep(std::time::Duration::from_millis(250));
+                            }
+                        });
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        format!("http://127.0.0.1:{}/slow.jar", port)
+    }
+
+    fn spawn_status_server(status_line: &'static str, stop: Arc<AtomicBool>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定本地端口");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop_for_server = stop.clone();
+
+        std::thread::spawn(move || {
+            while !stop_for_server.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        std::thread::spawn(move || {
+                            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                            let mut buf = [0u8; 1024];
+                            let _ = socket.read(&mut buf);
+                            let response = format!(
+                                "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                status_line
+                            );
+                            let _ = socket.write_all(response.as_bytes());
+                        });
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        format!("http://127.0.0.1:{}/limited.jar", port)
+    }
+
+    #[test]
+    fn slow_source_is_flagged_too_slow() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let url = spawn_slow_server(stop.clone());
+        let dir = std::env::temp_dir().join(format!("zty-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("slow.jar");
+
+        let started = std::time::Instant::now();
+        let runtime = tokio::runtime::Runtime::new().expect("创建 runtime");
+        let result = runtime.block_on(async {
+            let client = reqwest::Client::builder().build().expect("构建客户端");
+            MinecraftDownloader::download_file_impl(
+                &client,
+                &url,
+                &target,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+        });
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::Relaxed);
+
+        let error = result.expect_err("细水长流的源必须被判过慢");
+        eprintln!("过慢测试耗时 {:?}, 错误: {}", elapsed, error);
+        assert!(error.starts_with("源不稳定:"), "错误应以源不稳定开头: {}", error);
+        assert!(error.contains("too slow"), "错误应说明过慢: {}", error);
+        assert!(
+            elapsed >= std::time::Duration::from_secs(8),
+            "过慢判定需要累计 10 秒窗口, 不该秒退, 实际 {:?}",
+            elapsed
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(25),
+            "应在 10 秒窗口附近放弃, 实际 {:?}",
+            elapsed
+        );
+        assert!(!target.exists(), "过慢源不应留下成品文件");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_429_writes_cooldown_and_reorders_candidates() {
+        reset_global_source_cooldowns();
+        let stop = Arc::new(AtomicBool::new(false));
+        let url = spawn_status_server("429 Too Many Requests", stop.clone());
+        let dir = std::env::temp_dir().join(format!("zty-429-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("limited.jar");
+        let downloader = MinecraftDownloader::with_game_directory(dir.clone(), ".minecraft".into());
+
+        let runtime = tokio::runtime::Runtime::new().expect("创建 runtime");
+        let result = runtime.block_on(downloader.download_url_to(
+            &[url.clone()],
+            &target,
+            None,
+            None,
+            None,
+        ));
+        stop.store(true, Ordering::Relaxed);
+
+        let error = result.expect_err("429 必须报错");
+        eprintln!("429 测试错误: {}", error);
+        assert!(error.contains("429"), "错误应带状态码: {}", error);
+
+        let cooldown = global_source_cooldowns()
+            .remaining_for_url(&url)
+            .expect("429 必须写入冷却表");
+        eprintln!("429 冷却剩余 {:?}, 原因 {}", cooldown.remaining, cooldown.reason);
+        assert!(
+            cooldown.remaining >= std::time::Duration::from_secs(10),
+            "冷却时长应接近 15 秒, 实际 {:?}",
+            cooldown.remaining
+        );
+
+        let healthy = "http://example.invalid/v1/objects/ok.jar".to_string();
+        let planned = plan_candidates(
+            vec![
+                DownloadCandidate {
+                    url: url.clone(),
+                    priority: 0,
+                },
+                DownloadCandidate {
+                    url: healthy.clone(),
+                    priority: 1,
+                },
+            ],
+            global_source_cooldowns(),
+            &DownloadEngineOptions::default(),
+        );
+        assert_eq!(planned[0].url, healthy, "冷却中的源必须被后移");
+        assert_eq!(planned[1].url, url, "冷却中的源仍在列表末尾");
+
+        reset_global_source_cooldowns();
+        assert!(global_source_cooldowns().is_empty(), "冷却表应能清空");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -4,8 +4,9 @@
 
 use std::time::Duration;
 
-pub const DEFAULT_MAX_GLOBAL_CONNECTIONS: usize = 64;
-pub const DEFAULT_MAX_ACTIVE_FILES: usize = 16;
+pub const DEFAULT_MAX_GLOBAL_CONNECTIONS: usize = 128;
+pub const DEFAULT_MAX_ACTIVE_FILES: usize = 24;
+pub const DEFAULT_MAX_CONNECTIONS_PER_FILE: usize = 16;
 
 #[derive(Clone, Debug)]
 pub struct DownloadEngineOptions {
@@ -47,8 +48,8 @@ impl Default for DownloadEngineOptions {
         Self {
             max_global_connections: DEFAULT_MAX_GLOBAL_CONNECTIONS,
             max_active_files: DEFAULT_MAX_ACTIVE_FILES,
-            max_connections_per_file: DEFAULT_MAX_GLOBAL_CONNECTIONS,
-            min_split_size: 2 * 1024 * 1024,
+            max_connections_per_file: DEFAULT_MAX_CONNECTIONS_PER_FILE,
+            min_split_size: 1024 * 1024,
             buffer_size: 64 * 1024,
             segment_retries: 3,
             candidate_no_progress_timeout: Duration::from_secs(10),

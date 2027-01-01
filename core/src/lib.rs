@@ -275,18 +275,7 @@ pub fn run() {
             commands::dialog::open_file_dialog,
             commands::dialog::open_files_dialog,
             commands::dialog::save_file_dialog,
-            commands::ms_auth::ms_auth_start,
-            commands::ms_auth::ms_auth_poll,
-            commands::ms_auth::ms_auth_full_login,
-            commands::ms_auth::ms_auth_refresh,
-            commands::ms_auth::ms_auth_get_status,
-            commands::accounts::ms_save_account,
-            commands::accounts::ms_load_accounts,
-            commands::accounts::ms_delete_account,
-            commands::accounts::ms_refresh_account,
-            commands::accounts::ms_select_account,
-            commands::accounts::ms_get_selected_account,
-            commands::accounts::generate_offline_uuid,
+            commands::msa_new::generate_offline_uuid,
             commands::msa_new::invoke_command_browser_login,
             commands::msa_new::invoke_command_device_login,
             commands::msa_new::invoke_command_device_poll,
@@ -541,6 +530,22 @@ pub fn run() {
             // 放到后台线程执行, 避免旧数据较多时拖慢启动.
             tauri::async_runtime::spawn_blocking(|| {
                 utils::migrate_all_legacy_instances();
+            });
+
+            // 旧账号合并同样放后台: PBKDF2 210000 轮单次约 190ms, 账号多时同步跑会把
+            // 窗口拖成"未响应". 迁移完成后再通知前端重载账号列表.
+            let migrate_handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                match crate::auth::legacy_migration::migrate_accounts_json_once() {
+                    Ok(0) => {}
+                    Ok(count) => {
+                        tracing::info!("[Migrate] 已把 {} 个旧账号合并进 ms_accounts.json", count);
+                        if let Err(e) = migrate_handle.emit("accounts-migrated", count) {
+                            tracing::warn!("[Migrate] 迁移完成事件发送失败: {}", e);
+                        }
+                    }
+                    Err(e) => tracing::warn!("[Migrate] 旧账号迁移未执行: {}", e),
+                }
             });
 
             // 联机日志改为事件推送, 需要注入 AppHandle

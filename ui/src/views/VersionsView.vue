@@ -105,6 +105,24 @@
               <span v-if="version.version_id && (version.name !== (version.display_id || version.version_id) || version.mod_loader || version.inherits_from)" class="version-id">{{ version.display_id || version.version_id }}</span>
             </p>
             <p class="version-date">下载于 {{ formatDate(version.downloadTime) || '未知时间' }}</p>
+            <div class="version-shortcuts">
+              <button
+                class="version-chip"
+                :title="version.isolated === true ? '管理该版本的模组' : '该版本未隔离，模组与全局目录共用'"
+                @click.stop="openVersionMods(version)"
+              >
+                <i class="pi pi-ax-blocks"></i><span>模组</span>
+              </button>
+              <button class="version-chip" title="光影包" @click.stop="openVersionPage('/packs')">
+                <i class="pi pi-sun"></i><span>光影</span>
+              </button>
+              <button class="version-chip" title="运行日志" @click.stop="openVersionPage('/logs')">
+                <i class="pi pi-file"></i><span>日志</span>
+              </button>
+              <button class="version-chip" title="截图管理" @click.stop="openVersionPage('/screenshots')">
+                <i class="pi pi-image"></i><span>截图</span>
+              </button>
+            </div>
           </div>
         </div>
         <div class="version-actions">
@@ -1034,6 +1052,24 @@ const relogin = useAccountRelogin()
 const configStore = useConfigStore()
 const downloadCenter = useDownloadCenterStore()
 const router = useRouter()
+
+const MODS_INSTANCE_STORAGE_KEY = 'zty_mods_active_instance'
+
+function openVersionMods(version: any) {
+  const id = version?.version_id || version?.id
+  if (id) versionStore.selectVersion(id)
+  const targetInstance = version?.isolated === true && id ? id : 'global'
+  try {
+    localStorage.setItem(MODS_INSTANCE_STORAGE_KEY, targetInstance)
+  } catch {
+    void 0
+  }
+  router.push({ path: '/mods', query: { instance: targetInstance } })
+}
+
+function openVersionPage(path: string) {
+  router.push(path)
+}
 
 const searchQuery = ref('')
 const selectedType = ref('all')
@@ -3666,6 +3702,38 @@ watch(
   margin: 0;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
+}
+
+.version-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.version-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 11px;
+  line-height: 1.6;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+
+.version-chip i {
+  font-size: 11px;
+}
+
+.version-chip:hover {
+  border-color: var(--accent, #3b82f6);
+  color: var(--text-primary);
+  background: var(--bg-hover, var(--bg-secondary));
 }
 
 .version-actions {
