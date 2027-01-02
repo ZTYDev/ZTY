@@ -1041,6 +1041,11 @@ onUnmounted(() => {
   color: var(--primary);
 }
 
+/* 深色主题: 初始化遮罩跟随应用底色, 不再是一整块纯色 */
+html.dark .init-loading {
+  background: var(--app-bg);
+}
+
 .init-loading span {
   font-size: 18px;
   color: var(--text-secondary);

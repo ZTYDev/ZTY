@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="page-container">
     <div class="page-header">
       <div>
@@ -450,7 +450,7 @@
               <div class="setting-info">
                 <span class="setting-label">CurseForge API Key</span>
                 <span class="setting-desc">
-                  用于搜索与下载 CurseForge 模组。留空则不启用该源；Key 只保存在本机配置中。
+                  用于搜索与下载 CurseForge 模组。留空时使用启动器内置 Key（开箱可用），填写则优先使用你的 Key；Key 只保存在本机配置中。
                 </span>
               </div>
               <input

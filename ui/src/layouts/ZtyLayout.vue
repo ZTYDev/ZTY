@@ -339,7 +339,7 @@ const isLoading = ref(true)
 const isMaximized = ref(false)
 
 // ===== 主题 =====
-const currentTheme = ref(localStorage.getItem('zty-theme') || 'light')
+const currentTheme = ref(localStorage.getItem('zty-theme') || 'system')
 const isDarkTheme = computed(() => {
   if (currentTheme.value === 'system') {
     return window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -587,7 +587,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-secondary);
+  background: var(--app-bg);
 }
 
 .loading-content {
@@ -639,7 +639,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   height: 100vh;
-  background: var(--bg-secondary);
+  background: var(--app-bg);
 }
 
 /* 背景层用 absolute 而不是 fixed:
@@ -772,7 +772,7 @@ onUnmounted(() => {
   opacity: 1;
 }
 
-:global(.dark) .top-nav-icon {
+html.dark .top-nav-icon {
   --ax-icon-filter: invert(1);
 }
 
@@ -1135,6 +1135,11 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border);
 }
 
+/* 深色主题: 导航条融进外壳的渐变底, 只留一条分隔线, 让顶部保持最深 */
+html.dark .top-nav {
+  background: transparent;
+}
+
 .nav-left,
 .nav-right {
   flex: 1;
@@ -1334,7 +1339,7 @@ onUnmounted(() => {
   opacity: 0.85;
 }
 
-:global(.dark) .more-icon {
+html.dark .more-icon {
   filter: invert(1);
 }
 

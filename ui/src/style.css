@@ -37,6 +37,13 @@
   --text-muted: #6f7379;
   --border: #dddddd;
 
+  /* 应用底色: 浅色主题一律纯色, 只有 .dark 才会换成上深下浅的竖向渐变 */
+  --app-bg-top: #ebebeb;
+  --app-bg-bottom: #ebebeb;
+  --app-bg-image: none;
+  --app-bg-solid: #ebebeb;
+  --app-bg: var(--bg-secondary);
+
   /* 美西螈设计令牌别名
      surface-2/3/4 跟随「个性化 → 内容透明度」，100% 时与原始色值完全一致 */
   --surface-1: #ebebeb;
@@ -162,30 +169,43 @@ body {
 
 /* 深色模式 */
 .dark {
-  --bg-primary: #1a1e24;
-  --bg-secondary: #101215;
-  --bg-tertiary: #262b34;
-  --text-primary: #ffffff;
-  --text-secondary: #d0d4da;
-  --text-muted: #9aa0a8;
-  --border: #424854;
+  /* 底色整体压深: 页面最底, 面板与卡片依次抬一档, 避免大块发灰 */
+  --bg-primary: #1f2731;
+  --bg-secondary: #232b35;
+  --bg-tertiary: #2b3440;
+  --text-primary: #f6f8fb;
+  --text-secondary: #d7dee7;
+  --text-muted: #aab4c0;
+  --border: #3a4450;
 
   /* 美西螈深色 surface 层级 (同样跟随内容透明度) */
-  --surface-1: #101215;
-  --surface-2-base: #1a1e24;
-  --surface-3-base: #262b34;
-  --surface-4-base: #333a46;
+  --surface-1: #1b222b;
+  --surface-2-base: #1f2731;
+  --surface-3-base: #232b35;
+  --surface-4-base: #2b3440;
   --surface-2: color-mix(in srgb, var(--surface-2-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
   --surface-3: color-mix(in srgb, var(--surface-3-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
   --surface-4: color-mix(in srgb, var(--surface-4-base) calc(var(--card-surface-opacity, 1) * 100%), transparent);
   --surface-card: var(--surface-2);
-  --surface-5: #424854;
+  --surface-5: #404a57;
   --modal-bg: color-mix(in srgb, var(--bg-primary) calc(var(--modal-surface-opacity, 1) * 100%), transparent);
-  --color-bg: #101215;
-  --color-text-primary: #ffffff;
-  --color-text-default: #e5e7eb;
-  --color-text-tertiary: #b8bec8;
-  --color-divider: #424854;
+  --color-bg: #0d131a;
+  --color-text-primary: #f6f8fb;
+  --color-text-default: #e8ecf1;
+  --color-text-tertiary: #c2cad4;
+  --color-divider: #333c48;
+
+  /* 深色应用底色: 从上往下由深到浅, 最浅一端也停在深灰蓝, 不会发白 */
+  --app-bg-top: #05080b;
+  --app-bg-bottom: #131922;
+  --app-bg-image: linear-gradient(
+    180deg,
+    var(--app-bg-top) 0%,
+    #0b1118 55%,
+    var(--app-bg-bottom) 100%
+  );
+  --app-bg-solid: #0e141b;
+  --app-bg: var(--app-bg-image);
 
   --shadow: 0 1px 2px rgb(0 0 0 / 0.3);
   --shadow-lg: 0 16px 40px -16px rgb(0 0 0 / 0.7);
@@ -202,6 +222,24 @@ body {
   --pink-700: #ff6b8a;
   --sidebar-bg: rgba(42, 26, 35, 0.92);
   --shadow-pink: 0 4px 20px #e8457440;
+}
+
+/* 有自定义背景图/视频时不再铺渐变, 底色退回纯色, 避免渐变把壁纸弄脏
+   .dark 既可能挂在外壳元素上, 也可能挂在 <html> 上, 两种情况都要覆盖 */
+.dark.has-custom-bg,
+html.has-custom-bg .dark {
+  --app-bg-image: none;
+  --app-bg: var(--app-bg-solid);
+}
+
+/* 无自定义背景时内容区不再叠一层实色, 让外壳的竖向渐变透出来 */
+html.dark:not(.has-custom-bg) .main-content {
+  background: transparent !important;
+}
+
+/* 深色主题下加载屏与外壳共用同一套底色, 冷启动时不会先闪一块纯色 */
+html.dark .loading-screen {
+  background: var(--app-bg);
 }
 
 /* 滚动条样式 */

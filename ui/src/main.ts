@@ -13,6 +13,7 @@ import router from './router'
 import { vSlidingPill } from './directives/slidingPill'
 import { tooltipDirective } from './shims/modrinth-ui/directives/tooltip'
 import { applyUiLayout, syncUiLayoutFromBackend, type UiLayoutMode } from './utils/uiLayout'
+import { initAppearance } from './utils/appearanceBoot'
 import { useAccountStore } from './stores/account'
 import { initSmoothTabs } from './utils/smoothTabs'
 import './style.css'
@@ -70,6 +71,9 @@ function watchAccountsMigrated(loadAccounts: () => Promise<void>) {
  */
 async function bootstrap() {
   await syncUiLayoutFromBackend().catch(() => null)
+
+  // 首屏之前先定明暗与底色: 选布局页、引导流程和加载屏都靠这两个类
+  initAppearance()
 
   const app = createApp(App)
 

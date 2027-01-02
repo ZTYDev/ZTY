@@ -54,7 +54,7 @@ fn ensure_parent_dirs_within(
     Ok(())
 }
 
-/// 读取 CurseForge API Key, 未配置时给出可操作的提示。
+/// 读取 CurseForge API Key: 用户未配置时回退到启动器内置 Key, 保证模组搜索开箱可用。
 fn curseforge_key(
     config_state: &State<'_, crate::commands::config::AppState>,
 ) -> Result<String, String> {
@@ -66,10 +66,7 @@ fn curseforge_key(
         .curseforge_api_key
         .trim()
         .to_string();
-    if key.is_empty() {
-        return Err("未配置 CurseForge API Key，请在「设置 → 下载」中填写后重试".to_string());
-    }
-    Ok(key)
+    Ok(CurseForgeClient::effective_key(&key).to_string())
 }
 
 impl Default for ModPlatformState {
@@ -2771,13 +2768,8 @@ pub async fn resolve_local_mod_platform(
         return Ok(None);
     }
 
-    // CurseForge 搜索需要用户配置的 API Key, 未配置时跳过该源
-    let curseforge_key = config_state
-        .config_manager
-        .get_config()
-        .ok()
-        .map(|c| c.download.curseforge_api_key.trim().to_string())
-        .unwrap_or_default();
+    // CurseForge 搜索: 用户未配置 Key 时走内置 Key, 该源始终参与反查
+    let cf_key = curseforge_key(&config_state).unwrap_or_default();
 
     // 依次按 模组 ID / 显示名 在启动器支持的所有模组平台搜索
     // (Modrinth / CurseForge / MC百科), 只接受 slug 或名称精确匹配, 避免关联到错误项目.
@@ -2795,12 +2787,7 @@ pub async fn resolve_local_mod_platform(
         for platform in ["modrinth", "curseforge", "mcmod"] {
             let results = match platform {
                 "modrinth" => state.modrinth.search_mods(&params).await,
-                "curseforge" => {
-                    if curseforge_key.is_empty() {
-                        continue;
-                    }
-                    state.curseforge.search_mods(&curseforge_key, &params).await
-                }
+                "curseforge" => state.curseforge.search_mods(&cf_key, &params).await,
                 _ => state.mcmod.search_mods(&params).await,
             };
             let Ok(results) = results else {

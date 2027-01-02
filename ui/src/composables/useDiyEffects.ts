@@ -1,4 +1,5 @@
 import { watch, ref, onMounted } from 'vue'
+import { applyBackgroundClass } from '@/utils/appearanceBoot'
 
 // DIY效果类型
 interface DiyEffects {
@@ -155,6 +156,9 @@ function applyEffects() {
   window.dispatchEvent(new CustomEvent('diy-background-changed', { 
     detail: { bgImage: bgUrl, bgValue } 
   }))
+
+  // 有背景图/视频时底色退回纯色, 没背景时用竖向渐变
+  applyBackgroundClass(bgValue)
   
   // 触发樱花效果更新事件
   window.dispatchEvent(new CustomEvent('diy-sakura-changed', { 

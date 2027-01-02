@@ -1,7 +1,7 @@
 //! CurseForge 平台客户端。
 //!
-//! 官方 API 需要 `x-api-key` 请求头, Key 由用户在「设置 → 下载」中填写,
-//! 不硬编码在代码里。未填写 Key 时上层命令会返回明确提示。
+//! 官方 API 需要 `x-api-key` 请求头。启动器内置了一把官方 Key 作为兜底,
+//! 用户未在「设置 → 下载」中填写时直接用它, 填写了则优先用用户的 Key。
 //!
 //! 只实现与 Modrinth 对齐的能力: 搜索、详情、文件列表、分类、依赖。
 //! CurseForge 的文件下载地址由 API 返回, 若作者禁止第三方下载则为空。
@@ -14,6 +14,9 @@ use super::{
 };
 
 const CURSEFORGE_API_BASE: &str = "https://api.curseforge.com/v1";
+/// 启动器内置的 CurseForge 官方 API Key: 用户未配置时使用, 保证模组搜索开箱可用。
+/// 用户在「设置 → 下载」填写的 Key 优先于它。
+pub const BUILTIN_API_KEY: &str = "$2a$10$wa0fzhJ8Z6DvIRofuK9La.xQeSC7j0TWw6uZFwf4e9RFb5c2nMqba";
 const GAME_ID_MINECRAFT: u32 = 432;
 const CLASS_ID_MOD: u32 = 6;
 const CLASS_ID_RESOURCEPACK: u32 = 12;
@@ -46,9 +49,20 @@ impl CurseForgeClient {
     pub fn new() -> Self {
         Self {
             client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
+                .timeout(std::time::Duration::from_secs(60))
+                .connect_timeout(std::time::Duration::from_secs(15))
                 .build()
                 .unwrap_or_default(),
+        }
+    }
+
+    /// 用户配置的 Key 为空时回退到内置 Key。
+    pub fn effective_key(config_key: &str) -> &str {
+        let key = config_key.trim();
+        if key.is_empty() {
+            BUILTIN_API_KEY
+        } else {
+            key
         }
     }
 
@@ -58,17 +72,13 @@ impl CurseForgeClient {
         url: &str,
         query: &[(&str, String)],
     ) -> Result<Value, PlatformError> {
-        if api_key.trim().is_empty() {
-            return Err(PlatformError::ApiError(
-                "未配置 CurseForge API Key (设置 → 下载)".to_string(),
-            ));
-        }
+        let key = Self::effective_key(api_key);
 
         let response = self
             .client
             .get(url)
             .query(query)
-            .header("x-api-key", api_key.trim())
+            .header("x-api-key", key)
             .header("Accept", "application/json")
             .send()
             .await
@@ -143,10 +153,14 @@ impl CurseForgeClient {
         if let Some(category) = &params.category {
             query.push(("categoryId", category.clone()));
         }
-        if let Some(field) = Self::sort_field(params.sort_by.as_deref()) {
-            query.push(("sortField", field.to_string()));
-            query.push(("sortOrder", "desc".to_string()));
-        }
+        // CurseForge 搜索接口在不指定排序时返回的是一批低下载量的杂项,
+        // 默认按热度 (popularity) 排序; 按名称排序时用升序更符合直觉。
+        let sort_field = Self::sort_field(params.sort_by.as_deref()).unwrap_or(2);
+        query.push(("sortField", sort_field.to_string()));
+        query.push((
+            "sortOrder",
+            if sort_field == 4 { "asc" } else { "desc" }.to_string(),
+        ));
 
         let data = self
             .get(

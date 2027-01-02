@@ -127,6 +127,21 @@ async function closeWindow() {
   color: var(--text-primary);
 }
 
+/* 深色主题: 首屏选布局页同样走渐变底, 卡片比底色亮一档 */
+html.dark .choose-layout-root {
+  background: var(--app-bg);
+}
+
+html.dark .layout-card {
+  background: var(--surface-2);
+  border-color: var(--surface-5);
+}
+
+html.dark .layout-card.active {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--surface-2));
+}
+
 .choose-backdrop {
   position: absolute;
   inset: 0;

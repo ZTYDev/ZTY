@@ -332,7 +332,7 @@ function goSub(item: SubItem) {
 // ===== 主题 =====
 const isLoading = ref(true)
 const isMaximized = ref(false)
-const currentTheme = ref(localStorage.getItem('zty-theme') || 'light')
+const currentTheme = ref(localStorage.getItem('zty-theme') || 'system')
 const isDarkTheme = computed(() => {
   if (currentTheme.value === 'system') {
     return window.matchMedia('(prefers-color-scheme: dark)').matches

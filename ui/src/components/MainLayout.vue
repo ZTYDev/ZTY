@@ -447,7 +447,7 @@ function handleGlobalShortcut(event: KeyboardEvent) {
 
 const isLoading = ref(true)
 const isMaximized = ref(false)
-const currentTheme = ref('light')
+const currentTheme = ref(localStorage.getItem('zty-theme') || 'system')
 
 // 背景: 从 localStorage 读取个性化设置 (图片 / 视频)
 function readBackgroundConfig(): { bgValue: string; image: string } {
@@ -675,7 +675,7 @@ onUnmounted(() => {
 .loading-screen {
   position: fixed;
   inset: 0;
-  background: var(--bg-secondary);
+  background: var(--app-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -753,6 +753,11 @@ onUnmounted(() => {
   flex-direction: column;
   position: relative;
   background: var(--bg-primary);
+}
+
+/* 深色主题: 底色换成上深下浅的竖向渐变, 浅色主题不受影响 */
+html.dark .main-layout {
+  background: var(--app-bg);
 }
 
 /* 独立背景层：图片按 window-opacity 透明，不影响内容

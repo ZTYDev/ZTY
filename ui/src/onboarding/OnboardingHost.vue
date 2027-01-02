@@ -335,6 +335,16 @@ onUnmounted(() => {
   color: var(--text-primary);
 }
 
+/* 深色主题: 引导页用上深下浅的底色, 卡片抬一档, 避免整屏一片黑 */
+html.dark .onboarding-root {
+  background: var(--app-bg);
+}
+
+html.dark .onboarding-card {
+  background: var(--surface-2);
+  border-color: var(--surface-5);
+}
+
 .onboarding-backdrop {
   position: absolute;
   inset: 0;

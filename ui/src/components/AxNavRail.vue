@@ -369,7 +369,7 @@ function versionIcon(loader?: string | null) {
   }
 }
 
-:global(.dark) .ax-rail-icon {
+html.dark .ax-rail-icon {
   --ax-icon-filter: invert(1);
   --ax-icon-filter-hover: invert(1);
 }
@@ -500,7 +500,7 @@ function versionIcon(loader?: string | null) {
   opacity: 0.85;
 }
 
-:global(.dark) .ax-more-icon {
+html.dark .ax-more-icon {
   --ax-icon-filter: invert(1);
 }
 
